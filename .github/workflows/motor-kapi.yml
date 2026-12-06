@@ -1,0 +1,172 @@
+name: Motor derle (kapi)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Motorun kaynak kodunu indir (en yeni surum, 16 Agustos, f585ab6)
+        uses: actions/checkout@v7
+        with:
+          repository: perpetus/stream-server
+          ref: f585ab6eda9b1411034548c131bb0dc30c6f5f9e
+          path: stream-server
+
+      - name: Duzeltmeyi uygula (parcalari sirayla indir)
+        working-directory: stream-server
+        run: |
+          d=enginefs/src/backend/libtorrent
+          sed -i 's/self\.handle\.set_sequential_download(false);/self.handle.set_sequential_download(true);/' $d/disk_stream.rs
+          perl -0pi -e 's/handle\.set_sequential_download\(false\);\n(\s*)let status = handle\.status\(\);/handle.set_sequential_download(true);\n$1let status = handle.status();/' $d/playback.rs
+          test "$(grep -c 'set_sequential_download(true)' $d/disk_stream.rs)" = "1"
+          test "$(grep -c 'set_sequential_download(true)' $d/playback.rs)" = "1"
+          test "$(grep -c 'set_sequential_download(false)' $d/playback.rs)" = "1"
+          git diff
+
+      - name: Acil pencere (aciliste ilk 3-4 parca acil, oncelik 7-6-5-4 kayarak)
+        working-directory: stream-server
+        run: |
+          f=enginefs/src/backend/priorities.rs
+          sed -i 's/^pub const MIN_STARTUP_BYTES: u64 = 4 \* 1024 \* 1024;.*/pub const MIN_STARTUP_BYTES: u64 = 12 * 1024 * 1024;/' "$f"
+          sed -i 's/^pub const MAX_STARTUP_WINDOW_BYTES: u64 = 4 \* 1024 \* 1024;.*/pub const MAX_STARTUP_WINDOW_BYTES: u64 = 12 * 1024 * 1024;/' "$f"
+          grep -qxF 'pub const MIN_STARTUP_BYTES: u64 = 12 * 1024 * 1024;' "$f"
+          grep -qxF 'pub const MAX_STARTUP_WINDOW_BYTES: u64 = 12 * 1024 * 1024;' "$f"
+          # Kademeli oncelik: en bastaki 7, sonraki 6, sonra 5, sonra 4 (kayarak)
+          perl -0pi -e 's/_ if distance < immediate_pieces => \(PriorityBand::Immediate, 7, distance \* deadline_step\),/_ if distance < immediate_pieces => (PriorityBand::Immediate, (7 - distance).max(4), distance * deadline_step),/' "$f"
+          grep -qF '(PriorityBand::Immediate, (7 - distance).max(4), distance * deadline_step)' "$f"
+          d=enginefs/src/backend/libtorrent/disk_stream.rs
+          perl -0pi -e 's/\} else \{\n(\s*)read_ahead_priority\n(\s*)\},/} else if read_ahead_priority == 4 {\n$1(7 - distance).max(4)\n$2} else {\n$1read_ahead_priority\n$2},/' "$d"
+          grep -qF '(7 - distance).max(4)' "$d"
+          git diff "$f" "$d"
+
+      - name: Acilis kapisi (baslarken sadece ilk parcalar istensin)
+        working-directory: stream-server
+        run: |
+          cat > /tmp/kapi.b64 <<'B64'
+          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
+          B64
+          base64 -d /tmp/kapi.b64 | gunzip > /tmp/kapi.patch
+          git apply /tmp/kapi.patch
+          grep -q 'startup_gate_closed' enginefs/src/backend/libtorrent/playback.rs
+          git diff --stat
+
+      - name: Rust kur
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: cargo-ndk kur
+        run: cargo install cargo-ndk --locked
+
+      - name: Android NDK kur
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Onceki derlemeden kalan kutuphaneleri geri yukle
+        uses: actions/cache@v6
+        with:
+          path: vcpkg_installed
+          key: vcpkg-yeni-arm64-android-${{ hashFiles('stream-server/vcpkg.json') }}
+
+      - name: Android ayar dosyasi
+        run: |
+          mkdir -p stream-server/triplets
+          cat > stream-server/triplets/arm64-android.cmake << 'EOF'
+          set(VCPKG_TARGET_ARCHITECTURE arm64)
+          set(VCPKG_CRT_LINKAGE dynamic)
+          set(VCPKG_LIBRARY_LINKAGE static)
+          set(VCPKG_CMAKE_SYSTEM_NAME Android)
+          set(VCPKG_CMAKE_SYSTEM_VERSION 24)
+          set(VCPKG_MAKE_BUILD_TRIPLET "--host=aarch64-linux-android")
+          set(VCPKG_CMAKE_CONFIGURE_OPTIONS -DANDROID_ABI=arm64-v8a)
+          EOF
+
+      - name: vcpkg kur
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: '84bab45d415d22042bd0b9081aea57f362da3f35'
+          vcpkgDirectory: '${{ github.workspace }}/vcpkg'
+          vcpkgJsonGlob: 'stream-server/vcpkg.json'
+          runVcpkgInstall: false
+
+      - name: libtorrent ve diger kutuphaneleri derle
+        working-directory: stream-server
+        run: |
+          ${{ github.workspace }}/vcpkg/vcpkg install \
+            --triplet arm64-android \
+            --x-install-root=${{ github.workspace }}/vcpkg_installed \
+            --overlay-triplets=triplets \
+            --overlay-ports=vcpkg-overlays
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+      - name: Motoru derle
+        working-directory: stream-server/server
+        run: cargo ndk --target aarch64-linux-android --platform 24 build --release --features libtorrent --no-default-features
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+          VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed
+          VCPKGRS_TRIPLET: arm64-android
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH: ${{ github.workspace }}/vcpkg_installed/arm64-android/lib/pkgconfig
+          PKG_CONFIG_SYSROOT_DIR: ${{ github.workspace }}/vcpkg_installed/arm64-android
+          OPENSSL_DIR: ${{ github.workspace }}/vcpkg_installed/arm64-android
+
+      - name: Dosyayi hazirla
+        run: |
+          mkdir -p cikti
+          cp stream-server/target/aarch64-linux-android/release/libstream_server.so cikti/
+          ls -la cikti
+
+      - name: Dosyayi yukle
+        uses: actions/upload-artifact@v7
+        with:
+          name: motor-kapi-arm64
+          path: cikti/libstream_server.so
