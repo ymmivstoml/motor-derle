@@ -42,9 +42,9 @@ public final class ApproximateSeekMatroskaExtractor extends ForwardingExtractor 
   static final long SEEK_BACKOFF_US = 4_000_000L;
   /** Dusulen yer hedefe bundan uzaksa tahmin duzeltilir. */
   static final long CORRECTION_THRESHOLD_US = 20_000_000L;
-  static final int MAX_CORRECTIONS = 2;
+  static final int MAX_CORRECTIONS = 3;
   /** Duzeltme bundan kucuk bir konum degisikligi getiriyorsa yeniden atlanmaz. */
-  private static final long MIN_CORRECTION_BYTES = 1024 * 1024;
+  private static final long MIN_CORRECTION_BYTES = 256 * 1024;
   /** Cluster zamani milisaniye kabul edilir (MKV varsayilani TimecodeScale = 1 ms). */
   private static final long TIMECODE_UNIT_US = 1000;
 
@@ -105,7 +105,9 @@ public final class ApproximateSeekMatroskaExtractor extends ForwardingExtractor 
             + durationUs / 1_000_000
             + "sn, boyut="
             + inputLength / (1024 * 1024)
-            + "MB)");
+            + "MB, veri baslangici="
+            + dataStart
+            + ")");
     return new EstimatingSeekMap();
   }
 
@@ -146,6 +148,15 @@ public final class ApproximateSeekMatroskaExtractor extends ForwardingExtractor 
     int filled = 0;
     while (filled < MAX_RESYNC_BYTES) {
       int want = Math.min(SCAN_CHUNK, MAX_RESYNC_BYTES - filled);
+      long length = input.getLength();
+      if (length != C.LENGTH_UNSET) {
+        // Dosya sonunu gecen bir istek EOF hatasi verir; kalan kadar iste.
+        long remaining = length - input.getPosition() - filled;
+        if (remaining <= 0) {
+          break;
+        }
+        want = (int) Math.min(want, remaining);
+      }
       ensureCapacity(filled + want, filled);
       if (!input.peekFully(scanBuffer, filled, want, /* allowEndOfInput= */ true)) {
         break;

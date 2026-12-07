@@ -47,6 +47,7 @@ jobs:
             -map "[v]" -map 2:a -c:v libx264 -crf 30 -g 20 -c:a aac degisken_ff.mkv
           mkvmerge -q -o degisken.mkv degisken_ff.mkv
           ls -la *.mkv
+          mkvinfo -v uzun.mkv | grep -vE "SimpleBlock|Block group|Block:|Frame with|Reference" | head -40 || true
           ls -la
 
       - name: Testleri calistir
