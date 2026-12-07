@@ -1,0 +1,104 @@
+name: Motor derle (sade2)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Bu depoyu indir (yamalar icin)
+        uses: actions/checkout@v7
+        with:
+          path: derle
+
+      - name: Motorun kaynak kodunu indir (en yeni surum, 16 Agustos, f585ab6)
+        uses: actions/checkout@v7
+        with:
+          repository: perpetus/stream-server
+          ref: f585ab6eda9b1411034548c131bb0dc30c6f5f9e
+          path: stream-server
+
+      - name: Sade sira yamasini uygula
+        working-directory: stream-server
+        run: |
+          git apply --verbose ../derle/yamalar/sade2.patch
+          git diff --stat
+
+      - name: Rust kur
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: cargo-ndk kur
+        run: cargo install cargo-ndk --locked
+
+      - name: Android NDK kur
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Onceki derlemeden kalan kutuphaneleri geri yukle
+        uses: actions/cache@v6
+        with:
+          path: vcpkg_installed
+          key: vcpkg-yeni-arm64-android-${{ hashFiles('stream-server/vcpkg.json') }}
+
+      - name: Android ayar dosyasi
+        run: |
+          mkdir -p stream-server/triplets
+          cat > stream-server/triplets/arm64-android.cmake << 'EOF'
+          set(VCPKG_TARGET_ARCHITECTURE arm64)
+          set(VCPKG_CRT_LINKAGE dynamic)
+          set(VCPKG_LIBRARY_LINKAGE static)
+          set(VCPKG_CMAKE_SYSTEM_NAME Android)
+          set(VCPKG_CMAKE_SYSTEM_VERSION 24)
+          set(VCPKG_MAKE_BUILD_TRIPLET "--host=aarch64-linux-android")
+          set(VCPKG_CMAKE_CONFIGURE_OPTIONS -DANDROID_ABI=arm64-v8a)
+          EOF
+
+      - name: vcpkg kur
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: '84bab45d415d22042bd0b9081aea57f362da3f35'
+          vcpkgDirectory: '${{ github.workspace }}/vcpkg'
+          vcpkgJsonGlob: 'stream-server/vcpkg.json'
+          runVcpkgInstall: false
+
+      - name: libtorrent ve diger kutuphaneleri derle
+        working-directory: stream-server
+        run: |
+          ${{ github.workspace }}/vcpkg/vcpkg install \
+            --triplet arm64-android \
+            --x-install-root=${{ github.workspace }}/vcpkg_installed \
+            --overlay-triplets=triplets \
+            --overlay-ports=vcpkg-overlays
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+      - name: Motoru derle
+        working-directory: stream-server/server
+        run: cargo ndk --target aarch64-linux-android --platform 24 build --release --features libtorrent --no-default-features
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+          VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed
+          VCPKGRS_TRIPLET: arm64-android
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH: ${{ github.workspace }}/vcpkg_installed/arm64-android/lib/pkgconfig
+          PKG_CONFIG_SYSROOT_DIR: ${{ github.workspace }}/vcpkg_installed/arm64-android
+          OPENSSL_DIR: ${{ github.workspace }}/vcpkg_installed/arm64-android
+
+      - name: Dosyayi hazirla
+        run: |
+          mkdir -p cikti
+          cp stream-server/target/aarch64-linux-android/release/libstream_server.so cikti/
+          ls -la cikti
+
+      - name: Dosyayi yukle
+        uses: actions/upload-artifact@v7
+        with:
+          name: motor-sade2-arm64
+          path: cikti/libstream_server.so

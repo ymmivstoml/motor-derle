@@ -1,0 +1,678 @@
+diff --git a/bindings/libtorrent-sys/cpp/wrapper.cpp b/bindings/libtorrent-sys/cpp/wrapper.cpp
+index b86c063..003520f 100644
+--- a/bindings/libtorrent-sys/cpp/wrapper.cpp
++++ b/bindings/libtorrent-sys/cpp/wrapper.cpp
+@@ -205,6 +205,9 @@ static void apply_streaming_performance_settings(lt::settings_pack &pack) {
+   // true end game; libtorrent's time-critical picker handles adaptive duplicate
+   // requests for stalled deadline blocks.
+   pack.set_bool(lt::settings_pack::strict_end_game_mode, true);
++  // Sade sira: istenen parcalar bitince torrent 'bitti' sayilip kaynak
++  // eslerle baglanti kesilmesin; bir sonraki parca istendiginde lazim.
++  pack.set_bool(lt::settings_pack::close_redundant_connections, false);
+   pack.set_bool(lt::settings_pack::prioritize_partial_pieces, true);
+   pack.set_bool(lt::settings_pack::smooth_connects, false);
+   pack.set_int(lt::settings_pack::piece_timeout, 5);
+diff --git a/enginefs/src/backend/libtorrent/disk_stream.rs b/enginefs/src/backend/libtorrent/disk_stream.rs
+index 6c476d1..dcded66 100644
+--- a/enginefs/src/backend/libtorrent/disk_stream.rs
++++ b/enginefs/src/backend/libtorrent/disk_stream.rs
+@@ -5,16 +5,13 @@ use std::sync::Arc;
+ use std::task::Poll;
+ use std::time::{Duration, Instant};
+ 
+-use crate::backend::priorities::{
+-    BLOCKED_REPLAN_INTERVAL_MS, PlaybackIntent, disk_backed_forward_window_pieces_for,
+-    playback_deadline_step_ms,
+-};
++use crate::backend::priorities::PlaybackIntent;
+ use crate::metadata_pins::MetadataPinRegistry;
+ use crate::piece_waiter::PieceWaiterRegistry;
+ 
+-const INITIAL_FIRST_BYTE_WINDOW_PIECES: i32 = 3;
+ type PieceReadTask = tokio::task::JoinHandle<std::io::Result<Arc<Vec<u8>>>>;
+ 
++#[cfg(test)]
+ fn forward_window_end(piece: i32, last_piece: i32, piece_count: i32) -> i32 {
+     last_piece.min(piece.saturating_add(piece_count.saturating_sub(1)))
+ }
+@@ -38,13 +35,6 @@ fn broker_slice_bounds(
+     (len != 0).then_some((offset, offset + len))
+ }
+ 
+-fn piece_is_missing(presence: &[u8], first: i32, piece: i32) -> bool {
+-    usize::try_from(piece.saturating_sub(first))
+-        .ok()
+-        .and_then(|index| presence.get(index))
+-        .is_none_or(|present| *present == 0)
+-}
+-
+ pub(crate) struct LibtorrentDiskFileStream {
+     handle: libtorrent_sys::LibtorrentHandle,
+     info_hash: String,
+@@ -59,13 +49,16 @@ pub(crate) struct LibtorrentDiskFileStream {
+     current_pos: u64,
+     stream_id: usize,
+     playback_intent: PlaybackIntent,
++    #[allow(dead_code)]
+     bitrate_bytes_per_sec: Option<u64>,
+     piece_waiter: Arc<PieceWaiterRegistry>,
++    #[allow(dead_code)]
+     metadata_pins: Arc<MetadataPinRegistry>,
+     created_at: Instant,
+     first_read_logged: bool,
+     last_wait_log: Instant,
+     last_prioritized_piece: i32,
++    last_plan_flowing: bool,
+     consecutive_waits: u32,
+     last_blocked_replan: Instant,
+     file: Option<tokio::fs::File>,
+@@ -127,6 +120,7 @@ impl LibtorrentDiskFileStream {
+                 .checked_sub(Duration::from_secs(5))
+                 .unwrap_or_else(Instant::now),
+             last_prioritized_piece: -1,
++            last_plan_flowing: false,
+             consecutive_waits: 0,
+             last_blocked_replan: Instant::now(),
+             file,
+@@ -166,31 +160,6 @@ impl LibtorrentDiskFileStream {
+             .min(usize::MAX as u64) as usize
+     }
+ 
+-    fn active_forward_window(&self, intent: PlaybackIntent, configured_forward_window: i32) -> i32 {
+-        if self.first_read_logged {
+-            return configured_forward_window;
+-        }
+-
+-        match intent {
+-            // Cold starts only need a tiny head cluster before the first byte.
+-            // A cold seek is even narrower: fetch the exact requested piece,
+-            // then expand the window as soon as bytes begin flowing.
+-            PlaybackIntent::DirectInitial | PlaybackIntent::HlsInitial => {
+-                configured_forward_window.min(INITIAL_FIRST_BYTE_WINDOW_PIECES)
+-            }
+-            PlaybackIntent::DirectSeek | PlaybackIntent::HlsSeek => 1,
+-            _ => configured_forward_window,
+-        }
+-    }
+-
+-    fn priority_intent(&self) -> PlaybackIntent {
+-        if self.first_read_logged {
+-            self.playback_intent.sequential_after_first_byte()
+-        } else {
+-            self.playback_intent
+-        }
+-    }
+-
+     fn is_background_reader(&self) -> bool {
+         self.playback_permit.is_subordinate()
+             || matches!(
+@@ -199,58 +168,18 @@ impl LibtorrentDiskFileStream {
+             )
+     }
+ 
+-    /// Pinned metadata (Cues/moov) pieces for this torrent that are still
+-    /// missing. Verified pins are dropped as a side effect so the set shrinks
+-    /// toward empty and the head-window cap lifts automatically.
+-    fn pinned_metadata_missing(&self) -> Vec<i32> {
+-        let pinned = self.metadata_pins.pinned(&self.info_hash);
+-        if pinned.is_empty() {
+-            return Vec::new();
+-        }
+-        let mut verified = Vec::new();
+-        let mut missing = Vec::new();
+-        for p in pinned {
+-            if self.handle.have_piece(p) {
+-                verified.push(p);
+-            } else {
+-                missing.push(p);
+-            }
+-        }
+-        if !verified.is_empty() {
+-            self.metadata_pins.unpin_pieces(&self.info_hash, &verified);
+-        }
+-        missing
+-    }
+-
+-    fn extend_with_pinned_metadata(
+-        &self,
+-        assignments: &mut Vec<super::playback::LibtorrentPiecePriority>,
+-        pinned_missing: &[i32],
+-    ) {
+-        for &p in pinned_missing {
+-            if p >= self.first_piece
+-                && p <= self.last_piece
+-                && !self.handle.have_piece(p)
+-                && !assignments.iter().any(|assignment| assignment.piece == p)
+-            {
+-                assignments.push(super::playback::LibtorrentPiecePriority {
+-                    piece: p,
+-                    priority: 7,
+-                    deadline_ms: Some(0),
+-                });
+-            }
+-        }
+-    }
+-
+-    fn prioritize_from(&mut self, piece: i32) {
++    /// `flowing`: oynatici veri aliyor (true) ya da bir parcayi bekliyor (false).
++    /// Bekliyorsa sadece gereken parcalar istenir, tampon istenmez.
++    fn prioritize_from(&mut self, piece: i32, flowing: bool) {
+         if piece < self.first_piece || piece > self.last_piece {
+             return;
+         }
+ 
+-        if self.last_prioritized_piece == piece {
++        if self.last_prioritized_piece == piece && self.last_plan_flowing == flowing {
+             return;
+         }
+         self.last_prioritized_piece = piece;
++        self.last_plan_flowing = flowing;
+ 
+         if self.is_background_reader() {
+             let assignments = if self.handle.have_piece(piece) {
+@@ -271,134 +200,48 @@ impl LibtorrentDiskFileStream {
+             return;
+         }
+ 
+-        let priority_intent = self.priority_intent();
+-        let sequential_download = false;
++        self.apply_sade_plan(
++            piece,
++            flowing,
++            if flowing { "flowing" } else { "blocked" },
++        );
++    }
++
++    /// Sade sira: okunan parcadan baslayan tek pencere (bkz. `sade.rs`).
++    fn apply_sade_plan(&mut self, piece: i32, flowing: bool, reason: &'static str) {
+         self.handle.set_sequential_download(false);
+-        let configured_forward_window =
+-            disk_backed_forward_window_pieces_for(priority_intent, self.piece_length);
+-        let forward_window = self.active_forward_window(priority_intent, configured_forward_window);
+-        let window_end = forward_window_end(piece, self.last_piece, forward_window);
++        let window_end = super::sade::scan_end(piece, self.last_piece, self.piece_length);
+         let presence = self.handle.piece_presence(piece, window_end);
+-
+-        // A tail-seek (Cues/moov) stream records its window as metadata-critical
+-        // so concurrent head streams rank it above their own read-ahead until it
+-        // verifies. The background metadata inspector pins the same region, so a
+-        // head stream backs off even before the player issues the tail request.
+-        let is_metadata_stream = matches!(
+-            priority_intent,
+-            PlaybackIntent::ContainerMetadata | PlaybackIntent::InternalProbe
+-        );
+-        if is_metadata_stream {
+-            let window: Vec<i32> = (piece..=window_end)
+-                .filter(|p| piece_is_missing(&presence, piece, *p))
+-                .collect();
+-            self.metadata_pins.pin_pieces(&self.info_hash, window);
+-        }
+-        let pinned_missing = self.pinned_metadata_missing();
+-        let cues_pending = !pinned_missing.is_empty();
+-
+-        // While rare Cues/moov pieces are still missing, a head stream drops its
+-        // read-ahead window from 7 to 4 so the few peers that hold the tail feed
+-        // it first. The head's current piece remains priority 7; only read-ahead
+-        // yields. The metadata stream itself keeps full priority; background
+-        // reads stay at 1.
+-        let read_ahead_priority = if matches!(priority_intent, PlaybackIntent::Background) {
+-            1
+-        } else if matches!(priority_intent, PlaybackIntent::InternalProbe) {
+-            2
+-        } else {
+-            4
+-        };
+-        let deadline_jitter = (self.stream_id % 10) as i32 * 5;
+-        let status = self.handle.status();
+-        let deadline_step = playback_deadline_step_ms(
+-            self.piece_length,
+-            self.bitrate_bytes_per_sec,
+-            status.download_rate.max(0) as u64,
+-        );
+-        let mut assignments = (piece..=window_end)
+-            .filter(|p| piece_is_missing(&presence, piece, *p))
+-            .map(|p| {
+-                let distance = p - piece;
+-                let deadline = if distance == 0 {
+-                    0
+-                } else {
+-                    distance * deadline_step + deadline_jitter
+-                };
+-                super::playback::LibtorrentPiecePriority {
+-                    piece: p,
+-                    priority: if distance == 0 {
+-                        7
+-                    } else {
+-                        read_ahead_priority
+-                    },
+-                    deadline_ms: Some(deadline),
+-                }
+-            })
+-            .collect::<Vec<_>>();
+-        self.extend_with_pinned_metadata(&mut assignments, &pinned_missing);
++        let assignments =
++            super::sade::plan(piece, window_end, &presence, self.piece_length, flowing);
++        let (urgent, read_ahead) = super::sade::summary(&assignments);
+         self.playback_permit.replace_priority_window(assignments);
+ 
+-        tracing::debug!(
++        tracing::info!(
+             info_hash = %self.info_hash,
+             file_idx = self.file_idx,
+             intent = ?self.playback_intent,
+-            priority_intent = ?priority_intent,
++            stream_id = self.stream_id,
+             piece,
+-            sequential_download,
+-            forward_window,
+-            configured_forward_window,
+-            cues_pending,
+-            deadline_jitter,
+-            "disk-backed stream priority window configured"
++            window_end,
++            urgent = ?urgent,
++            read_ahead,
++            reason,
++            elapsed_ms = self.created_at.elapsed().as_millis() as u64,
++            stage = "sade_plan",
++            "sade sira plani uygulandi"
+         );
+     }
+ 
+-    /// Replan a blocking piece after the swarm has had time to react. The
+-    /// coordinator only applies changed leases, so an identical plan does not
+-    /// push an already-urgent deadline farther into the future.
++    /// Oynatici bir parcayi beklerken plani ara ara tazeler: arada inen
++    /// parcalar dusulur, acillik siradaki eksik parcaya gecer. Koordinator
++    /// sadece degisenleri libtorrent'e yazar.
+     fn escalate_blocked_piece(&mut self, piece: i32) {
+-        if self.last_blocked_replan.elapsed() < Duration::from_millis(BLOCKED_REPLAN_INTERVAL_MS) {
++        if self.last_blocked_replan.elapsed() < Duration::from_millis(super::sade::WAITING_REPLAN_MS) {
+             return;
+         }
+         self.last_blocked_replan = Instant::now();
+-
+-        let priority_intent = self.priority_intent();
+-        let mut forward_window =
+-            disk_backed_forward_window_pieces_for(priority_intent, self.piece_length);
+-        forward_window = self.active_forward_window(priority_intent, forward_window);
+-        let window_end = forward_window_end(piece, self.last_piece, forward_window);
+-        let presence = self.handle.piece_presence(piece, window_end);
+-        let status = self.handle.status();
+-        let deadline_step = playback_deadline_step_ms(
+-            self.piece_length,
+-            self.bitrate_bytes_per_sec,
+-            status.download_rate.max(0) as u64,
+-        );
+-        let mut assignments = (piece..=window_end)
+-            .filter(|p| piece_is_missing(&presence, piece, *p))
+-            .map(|p| {
+-                let distance = p - piece;
+-                super::playback::LibtorrentPiecePriority {
+-                    piece: p,
+-                    priority: if distance == 0 { 7 } else { 4 },
+-                    deadline_ms: Some(distance * deadline_step),
+-                }
+-            })
+-            .collect::<Vec<_>>();
+-        let pinned_missing = self.pinned_metadata_missing();
+-        self.extend_with_pinned_metadata(&mut assignments, &pinned_missing);
+-        self.playback_permit.replace_priority_window(assignments);
+-
+-        tracing::debug!(
+-            info_hash = %self.info_hash,
+-            file_idx = self.file_idx,
+-            intent = ?priority_intent,
+-            piece,
+-            forward_window,
+-            consecutive_waits = self.consecutive_waits,
+-            "disk-backed blocked piece re-prioritized"
+-        );
++        self.apply_sade_plan(piece, false, "blocked_refresh");
+     }
+ 
+     fn wait_for_piece(
+@@ -407,7 +250,7 @@ impl LibtorrentDiskFileStream {
+         cx: &mut std::task::Context<'_>,
+     ) -> std::task::Poll<std::io::Result<()>> {
+         self.consecutive_waits = self.consecutive_waits.saturating_add(1);
+-        self.prioritize_from(piece);
++        self.prioritize_from(piece, false);
+         if !self.is_background_reader() {
+             self.escalate_blocked_piece(piece);
+         }
+@@ -427,11 +270,8 @@ impl LibtorrentDiskFileStream {
+             } else {
+                 verified_bytes_estimate.div_ceil(self.piece_length) as usize
+             };
+-            let configured_forward_window =
+-                disk_backed_forward_window_pieces_for(self.playback_intent, self.piece_length);
+-            let active_forward_window =
+-                self.active_forward_window(self.playback_intent, configured_forward_window);
+-            let cluster_end = forward_window_end(piece, self.last_piece, active_forward_window);
++            let active_forward_window = super::sade::window_pieces(self.piece_length);
++            let cluster_end = super::sade::scan_end(piece, self.last_piece, self.piece_length);
+             let active_presence = self.handle.piece_presence(piece, cluster_end);
+             let ready_in_active_window = active_presence
+                 .iter()
+@@ -596,7 +436,7 @@ impl LibtorrentDiskFileStream {
+         self.current_pos = self.current_pos.saturating_add((end - start) as u64);
+         self.consecutive_waits = 0;
+         self.record_first_read(piece, "read-piece-alert");
+-        self.prioritize_from(piece.saturating_add(1));
++        self.prioritize_from(piece.saturating_add(1), true);
+         true
+     }
+ 
+@@ -793,7 +633,7 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
+         self.current_pos = self.current_pos.saturating_add(read as u64);
+         self.consecutive_waits = 0;
+         self.record_first_read(piece, "async-file");
+-        self.prioritize_from(piece.saturating_add(1));
++        self.prioritize_from(piece.saturating_add(1), true);
+ 
+         Poll::Ready(Ok(()))
+     }
+diff --git a/enginefs/src/backend/libtorrent/mod.rs b/enginefs/src/backend/libtorrent/mod.rs
+index 0f48e92..60f2b19 100644
+--- a/enginefs/src/backend/libtorrent/mod.rs
++++ b/enginefs/src/backend/libtorrent/mod.rs
+@@ -20,6 +20,7 @@ mod disk_stream;
+ mod handle;
+ mod helpers;
+ mod playback;
++mod sade;
+ mod stream;
+ 
+ pub use handle::LibtorrentTorrentHandle;
+diff --git a/enginefs/src/backend/libtorrent/playback.rs b/enginefs/src/backend/libtorrent/playback.rs
+index 68b60fc..51c82cb 100644
+--- a/enginefs/src/backend/libtorrent/playback.rs
++++ b/enginefs/src/backend/libtorrent/playback.rs
+@@ -705,6 +705,9 @@ impl LibtorrentPlaybackCoordinator {
+         let complete = self
+             .file_is_complete_with_layout(&info_hash, &layout, start.file_idx)
+             .await?;
++        // Sade sira: izlenen dosyanin geri kalani kendiliginden inmez (0).
++        // Sadece oynaticinin okudugu yere gore verilen parcalar istenir.
++        // Tam indirme istekleri eskisi gibi tum dosyayi ister.
+         let requested_native_priority = if complete {
+             0
+         } else if matches!(
+@@ -713,7 +716,7 @@ impl LibtorrentPlaybackCoordinator {
+         ) {
+             7
+         } else {
+-            1
++            0
+         };
+         let foreground = !matches!(
+             start.intent,
+@@ -1248,25 +1251,47 @@ impl LibtorrentPlaybackCoordinator {
+             consecutive_waits: 0,
+             first_byte_sent: false,
+         });
+-        let assignments = decision
+-            .assignments
+-            .into_iter()
+-            .filter(|assignment| {
+-                assignment.piece_idx >= file.first_piece && assignment.piece_idx <= file.last_piece
+-            })
+-            .map(|assignment| LibtorrentPiecePriority {
+-                piece: assignment.piece_idx,
+-                priority: assignment.piece_priority,
+-                deadline_ms: if matches!(
+-                    start.intent,
+-                    PlaybackIntent::InternalProbe | PlaybackIntent::Background
+-                ) {
+-                    None
+-                } else {
+-                    Some(assignment.deadline)
+-                },
+-            })
+-            .collect::<Vec<_>>();
++        let background = matches!(
++            start.intent,
++            PlaybackIntent::InternalProbe | PlaybackIntent::Background
++        );
++        let assignments = if background {
++            decision
++                .assignments
++                .into_iter()
++                .filter(|assignment| {
++                    assignment.piece_idx >= file.first_piece
++                        && assignment.piece_idx <= file.last_piece
++                })
++                .map(|assignment| LibtorrentPiecePriority {
++                    piece: assignment.piece_idx,
++                    priority: assignment.piece_priority,
++                    deadline_ms: None,
++                })
++                .collect::<Vec<_>>()
++        } else {
++            // Sade sira: oynaticinin istedigi yerden baslayan tek pencere.
++            let window_end =
++                super::sade::scan_end(first_piece, file.last_piece, layout.piece_length);
++            let presence = handle.piece_presence(first_piece, window_end);
++            // Acilista oynatici henuz veri almadi: sadece gereken parcalar.
++            let assignments =
++                super::sade::plan(first_piece, window_end, &presence, layout.piece_length, false);
++            let (urgent, read_ahead) = super::sade::summary(&assignments);
++            tracing::info!(
++                info_hash = %info_hash,
++                file_idx = start.file_idx,
++                generation,
++                piece = first_piece,
++                window_end,
++                urgent = ?urgent,
++                read_ahead,
++                intent = ?start.intent,
++                stage = "sade_plan_start",
++                "sade sira baslangic plani"
++            );
++            assignments
++        };
+         drop(session);
+         self.replace_priority_window_locked(
+             info_hash,
+diff --git a/enginefs/src/backend/libtorrent/sade.rs b/enginefs/src/backend/libtorrent/sade.rs
+new file mode 100644
+index 0000000..2c3e59c
+--- /dev/null
++++ b/enginefs/src/backend/libtorrent/sade.rs
+@@ -0,0 +1,195 @@
++//! Sade sira planlayici.
++//!
++//! Kural: oynaticinin su an ihtiyac duydugu parcalar inmeden baska hicbir sey
++//! inmez. Ihtiyac karsilaninca ilerisi (tampon) doldurulur.
++//!
++//! Oynaticinin okudugu yerden ileriye dogru bakilir:
++//!
++//! * Henuz inmemis ilk birkac parca ACIL: oncelik 7 ve sirali deadline
++//!   (0 ms, 1 sn, 2 sn). Kac parca acil olacagi parca boyuna baglidir
++//!   (toplam yaklasik `URGENT_BYTES`; 16 MB'lik parcada sadece 1).
++//!   libtorrent bu parcalari "zaman kritik" isaretler: bloklarini en hizli
++//!   eslere dagitir, yavas kalan blogu baska esten de ister.
++//! * Oynatici bir parcayi BEKLIYORSA (ya da hic veri almadiysa) sadece acil
++//!   parcalar istenir. Baska hicbir parca istenmez.
++//! * Oynatici veri ALIYORSA acil parcalarin arkasindan inmemis
++//!   `window_pieces` kadar parca daha "tampon" olarak istenir (oncelik 6).
++//!   Tampon dolu oldukca ileriye kayar, boylece izlerken dosya sirayla iner.
++//! * Bunlarin disindaki parcalar istenmez (oncelik 0).
++
++use super::playback::LibtorrentPiecePriority;
++
++/// Ayni anda acil isaretlenen en fazla parca sayisi.
++const MAX_URGENT_PIECES: usize = 3;
++/// Acil isaretlenen parcalarin toplam boyu (parca buyukse tek parca).
++const URGENT_BYTES: u64 = 16 * 1024 * 1024;
++/// Acil parcalar arasindaki deadline farki.
++const URGENT_DEADLINE_STEP_MS: i32 = 1000;
++/// Acil parcalarin onceligi.
++const URGENT_PRIORITY: i32 = 7;
++/// Tampon parcalarinin onceligi.
++const READ_AHEAD_PRIORITY: i32 = 6;
++/// Oynatici veri alirken ileride indirilmeye devam edilen veri miktari.
++const READ_AHEAD_BYTES: u64 = 48 * 1024 * 1024;
++const MIN_WINDOW_PIECES: i32 = 6;
++const MAX_WINDOW_PIECES: i32 = 64;
++/// Tampon icin okunan yerin en fazla kac pencere ilerisine bakilir.
++const SCAN_WINDOWS: i32 = 4;
++/// Oynatici beklerken planin tazelenme araligi.
++pub(crate) const WAITING_REPLAN_MS: u64 = 2_000;
++
++/// Ayni anda kac parca acil olacagi.
++pub(crate) fn urgent_pieces(piece_length: u64) -> usize {
++    if piece_length == 0 {
++        return 1;
++    }
++    usize::try_from(URGENT_BYTES.div_ceil(piece_length))
++        .unwrap_or(MAX_URGENT_PIECES)
++        .clamp(1, MAX_URGENT_PIECES)
++}
++
++/// Tamponda tutulan (inmemis) parca sayisi.
++pub(crate) fn window_pieces(piece_length: u64) -> i32 {
++    if piece_length == 0 {
++        return MIN_WINDOW_PIECES;
++    }
++    let pieces = READ_AHEAD_BYTES.div_ceil(piece_length);
++    i32::try_from(pieces)
++        .unwrap_or(MAX_WINDOW_PIECES)
++        .clamp(MIN_WINDOW_PIECES, MAX_WINDOW_PIECES)
++}
++
++/// Okunan yerden itibaren bakilacak son parca (dosyanin sonunu gecmez).
++pub(crate) fn scan_end(piece: i32, last_piece: i32, piece_length: u64) -> i32 {
++    let span = window_pieces(piece_length).saturating_mul(SCAN_WINDOWS);
++    last_piece.min(piece.saturating_add(span - 1))
++}
++
++/// `presence[i]`, `piece + i` parcasinin inip inmedigini soyler (0 = yok).
++/// `flowing` false ise (oynatici bekliyor / henuz veri almadi) sadece acil
++/// parcalar istenir.
++pub(crate) fn plan(
++    piece: i32,
++    scan_end: i32,
++    presence: &[u8],
++    piece_length: u64,
++    flowing: bool,
++) -> Vec<LibtorrentPiecePriority> {
++    let urgent_limit = urgent_pieces(piece_length);
++    let read_ahead_limit = if flowing {
++        usize::try_from(window_pieces(piece_length)).unwrap_or(0)
++    } else {
++        0
++    };
++    let mut assignments = Vec::new();
++    let mut urgent = 0usize;
++    let mut read_ahead = 0usize;
++    for p in piece..=scan_end {
++        let index = usize::try_from(p - piece).unwrap_or(usize::MAX);
++        let present = presence.get(index).is_some_and(|value| *value != 0);
++        if present {
++            continue;
++        }
++        if urgent < urgent_limit {
++            assignments.push(LibtorrentPiecePriority {
++                piece: p,
++                priority: URGENT_PRIORITY,
++                deadline_ms: Some(urgent as i32 * URGENT_DEADLINE_STEP_MS),
++            });
++            urgent += 1;
++        } else if read_ahead < read_ahead_limit {
++            assignments.push(LibtorrentPiecePriority {
++                piece: p,
++                priority: READ_AHEAD_PRIORITY,
++                deadline_ms: None,
++            });
++            read_ahead += 1;
++        } else {
++            break;
++        }
++    }
++    assignments
++}
++
++/// Planin kisa ozeti (kayit icin): acil parcalar ve tampon parca sayisi.
++pub(crate) fn summary(assignments: &[LibtorrentPiecePriority]) -> (Vec<i32>, usize) {
++    let urgent = assignments
++        .iter()
++        .filter(|assignment| assignment.deadline_ms.is_some())
++        .map(|assignment| assignment.piece)
++        .collect::<Vec<_>>();
++    let read_ahead = assignments.len() - urgent.len();
++    (urgent, read_ahead)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const MB: u64 = 1024 * 1024;
++
++    fn rows(plan: &[LibtorrentPiecePriority]) -> Vec<(i32, i32, Option<i32>)> {
++        plan.iter()
++            .map(|a| (a.piece, a.priority, a.deadline_ms))
++            .collect()
++    }
++
++    #[test]
++    fn beklerken_sadece_acil_parcalar() {
++        // 2 MB parca: 3 acil, tampon yok.
++        let presence = vec![0u8; 100];
++        let plan = plan(10, 109, &presence, 2 * MB, false);
++        assert_eq!(
++            rows(&plan),
++            vec![(10, 7, Some(0)), (11, 7, Some(1000)), (12, 7, Some(2000))]
++        );
++    }
++
++    #[test]
++    fn veri_akarken_acil_arkasindan_tampon() {
++        let presence = vec![0u8; 100];
++        let plan = plan(10, 109, &presence, 2 * MB, true);
++        let (urgent, read_ahead) = summary(&plan);
++        assert_eq!(urgent, vec![10, 11, 12]);
++        assert_eq!(read_ahead, 24);
++        assert_eq!(plan[3].piece, 13);
++        assert_eq!(plan[3].priority, 6);
++        assert_eq!(plan.last().unwrap().piece, 36);
++    }
++
++    #[test]
++    fn buyuk_parcada_tek_acil() {
++        let presence = vec![0u8; 24];
++        let plan = plan(10, 33, &presence, 16 * MB, false);
++        assert_eq!(rows(&plan), vec![(10, 7, Some(0))]);
++        assert_eq!(urgent_pieces(8 * MB), 2);
++        assert_eq!(urgent_pieces(MB), 3);
++    }
++
++    #[test]
++    fn inmis_parcalar_atlanir_tampon_ileri_kayar() {
++        // 10..19 inmis: acil 20, tampon 21..26 (16 MB parca, pencere 6).
++        let mut presence = vec![1u8; 10];
++        presence.extend(vec![0u8; 14]);
++        let plan = plan(10, 33, &presence, 16 * MB, true);
++        let (urgent, read_ahead) = summary(&plan);
++        assert_eq!(urgent, vec![20]);
++        assert_eq!(read_ahead, 6);
++        assert_eq!(plan.last().unwrap().piece, 26);
++    }
++
++    #[test]
++    fn hepsi_inmisse_bos_plan() {
++        let presence = vec![1u8; 24];
++        assert!(plan(10, 33, &presence, 16 * MB, true).is_empty());
++    }
++
++    #[test]
++    fn sinirlar() {
++        assert_eq!(window_pieces(16 * MB), MIN_WINDOW_PIECES);
++        assert_eq!(window_pieces(2 * MB), 24);
++        assert_eq!(window_pieces(256 * 1024), MAX_WINDOW_PIECES);
++        assert_eq!(scan_end(100, 105, 2 * MB), 105);
++        assert_eq!(scan_end(100, 10_000, 16 * MB), 123);
++    }
++}
