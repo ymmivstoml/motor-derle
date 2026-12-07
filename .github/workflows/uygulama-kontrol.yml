@@ -28,14 +28,14 @@ jobs:
           which ffmpeg || sudo -E apt-get install -y -qq --no-install-recommends ffmpeg
           sudo -E apt-get install -y -qq --no-install-recommends mkvtoolnix
           mkdir -p ornek && cd ornek
-          printf '1\n00:00:00,500 --> 00:00:02,000\nmerhaba\n\n2\n00:00:02,500 --> 00:00:04,000\ndunya\n' > alt.srt
+          printf '1\n00:00:00,500 --> 00:00:02,000\nab merhaba\n\n2\n00:00:02,500 --> 00:00:04,000\nab dunya\n' > alt.srt
           ffmpeg -loglevel error -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine=frequency=440:sample_rate=44100 -i alt.srt \
             -t 5 -map 0 -map 1 -map 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -c:s srt normal.mkv
           mkvmerge -q -o zlib_altyazi.mkv --compression 2:zlib normal.mkv
           mkvmerge -q -o zlib_ses.mkv --compression 1:zlib normal.mkv
           # Dexter dosyalarindaki gibi ContentCompAlgo=0 ACIKCA yazilmis dosya: once
           # header_removal (algo 3, acikca yazilir) ile olustur, sonra 3'u 0 yap.
-          mkvmerge -q -o hr_altyazi.mkv --compression 2:header_removal normal.mkv || true
+          mkvmerge -q -o hr_altyazi.mkv --compression 2:analyze_header_removal normal.mkv
           python3 - <<'PY'
           import sys
           d = bytearray(open('hr_altyazi.mkv','rb').read())
