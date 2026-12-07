@@ -27,10 +27,10 @@ public class LenientMatroskaExtractorTest {
     return Files.readAllBytes(new File(System.getenv("TEST_MKV_DIR"), name).toPath());
   }
 
-  /** Bu dosya hatayi gercekten uretiyor mu: eski okuyucu reddetmeli. */
+  /** Dexter'daki gibi "ContentCompAlgo 0" acikca yazilmis dosya: eski okuyucu reddeder. */
   @Test
-  public void eskiOkuyucuZlibAltyaziliDosyayiReddeder() throws Exception {
-    byte[] data = file("zlib_altyazi.mkv");
+  public void eskiOkuyucuAcikAlgo0DosyayiReddeder() throws Exception {
+    byte[] data = file("algo0_altyazi.mkv");
     try {
       TestUtil.extractAllSamplesFromByteArray(
           new MatroskaExtractor(new DefaultSubtitleParserFactory()), data);
@@ -41,10 +41,19 @@ public class LenientMatroskaExtractorTest {
     }
   }
 
-  /** Yeni okuyucu: goruntu ve ses tamam, sadece sikistirilmis altyazi atlanir. */
+  /** Yeni okuyucu, Dexter tipi dosya: goruntu ve ses tamam, altyazi izi atlanir. */
   @Test
-  public void yeniOkuyucuGoruntuVeSesiOkur() throws Exception {
-    byte[] data = file("zlib_altyazi.mkv");
+  public void yeniOkuyucuAcikAlgo0DosyadaGoruntuVeSesiOkur() throws Exception {
+    assertVideoAudioOnly(file("algo0_altyazi.mkv"));
+  }
+
+  /** Algoritma yazilmamis zlib altyazi (mkvmerge varsayilani): yine atlanir. */
+  @Test
+  public void yeniOkuyucuZlibAltyaziliDosyadaGoruntuVeSesiOkur() throws Exception {
+    assertVideoAudioOnly(file("zlib_altyazi.mkv"));
+  }
+
+  private static void assertVideoAudioOnly(byte[] data) throws Exception {
     FakeExtractorOutput output =
         TestUtil.extractAllSamplesFromByteArray(
             new LenientMatroskaExtractor(new DefaultSubtitleParserFactory(), 0), data);
