@@ -11,6 +11,7 @@ import androidx.media3.extractor.text.SubtitleParser
 /**
  * ExoPlayer'in varsayilan okuyucu listesi; tek fark MKV icin [LenientMatroskaExtractor]
  * kullanilmasi (taninmayan sikistirmali altyazi izi yuzunden butun dosyayi reddetmez).
+ * Dizin okunmayan hizli modda bu okuyucu [ApproximateSeekMatroskaExtractor] ile sarilir.
  */
 class LenientExtractorsFactory(
     private val matroskaFlags: Int = 0,
@@ -49,11 +50,18 @@ class LenientExtractorsFactory(
         base.createExtractors(uri, responseHeaders)
             .map { extractor ->
                 if (extractor is MatroskaExtractor) {
-                    LenientMatroskaExtractor(
+                    val mkv = LenientMatroskaExtractor(
                         subtitleParserFactory,
                         matroskaFlags or
                             if (textTrackTranscodingEnabled) 0 else MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA,
                     )
+                    // Hizli baslangic (dizin okunmuyor): tahmini atlama ile yine de
+                    // kaldigin yerden acilabilsin.
+                    if ((matroskaFlags and MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES) != 0) {
+                        ApproximateSeekMatroskaExtractor(mkv)
+                    } else {
+                        mkv
+                    }
                 } else {
                     extractor
                 }
