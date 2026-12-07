@@ -35,6 +35,7 @@ public final class ApproximateSeekMatroskaExtractor extends ForwardingExtractor 
   private static final int CLUSTER_ID_2 = 0xB6;
   private static final int CLUSTER_ID_3 = 0x75;
   private static final int TIMECODE_ID = 0xE7;
+  private static final int CRC32_ID = 0xBF;
   /** Atlanan yerden sonra Cluster basi en fazla bu kadar ileride aranir. */
   private static final int MAX_RESYNC_BYTES = 16 * 1024 * 1024;
   private static final int SCAN_CHUNK = 64 * 1024;
@@ -260,8 +261,15 @@ public final class ApproximateSeekMatroskaExtractor extends ForwardingExtractor 
         continue;
       }
       int childPos = sizePos + sizeLength;
-      if (childPos >= limit) {
+      if (childPos + 1 >= limit) {
         return null;
+      }
+      // Bazi programlar (ffmpeg) Cluster'in ilk cocugu olarak CRC-32 (BF 84 + 4 bayt) yazar.
+      if ((data[childPos] & 0xFF) == CRC32_ID && (data[childPos + 1] & 0xFF) == 0x84) {
+        childPos += 6;
+        if (childPos >= limit) {
+          return null;
+        }
       }
       if ((data[childPos] & 0xFF) != TIMECODE_ID) {
         continue;
