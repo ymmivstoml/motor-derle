@@ -1,0 +1,29 @@
+plugins {
+    id 'com.android.library' version '8.7.3'
+    id 'org.jetbrains.kotlin.android' version '2.1.0'
+}
+
+android {
+    namespace 'com.stremio.kontrol'
+    compileSdk 35
+    defaultConfig { minSdk 24 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    testOptions { unitTests { includeAndroidResources = true } }
+}
+
+dependencies {
+    implementation 'androidx.media3:media3-extractor:1.10.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'androidx.media3:media3-test-utils:1.10.1'
+    testImplementation 'androidx.test.ext:junit:1.2.1'
+}
+
+tasks.withType(Test).configureEach {
+    environment 'TEST_MKV_DIR', rootProject.file('ornek').absolutePath
+    testLogging { events 'passed', 'failed', 'standardOut'; exceptionFormat 'full'; showStandardStreams true }
+}

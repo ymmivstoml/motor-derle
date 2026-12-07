@@ -1,4 +1,4 @@
-name: Uygulama kontrol (MKV okuyucu derleme testi)
+name: Uygulama kontrol (MKV okuyucu testi)
 
 on:
   workflow_dispatch:
@@ -12,33 +12,25 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
 
-      - name: Kutuphaneleri indir (media3 1.10.1)
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Test dosyalari olustur (ffmpeg + mkvmerge)
+        working-directory: kontrol/proje
         run: |
-          mkdir -p lib && cd lib
-          for a in common extractor container decoder; do
-            curl -sSfL -o $a.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-$a/1.10.1/media3-$a-1.10.1.aar
-            unzip -q -o $a.aar classes.jar && mv classes.jar media3-$a.jar
-          done
-          curl -sSfL -o annotation.jar https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar
-          curl -sSfL -o guava.jar https://repo1.maven.org/maven2/com/google/guava/guava/33.3.1-android/guava-33.3.1-android.jar
-          curl -sSfL -o checker.jar https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.43.0/checker-qual-3.43.0.jar
-          curl -sSfL -o errorprone.jar https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.28.0/error_prone_annotations-2.28.0.jar
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix > /dev/null
+          mkdir -p ornek && cd ornek
+          printf '1\n00:00:00,500 --> 00:00:02,000\nmerhaba\n\n2\n00:00:02,500 --> 00:00:04,000\ndunya\n' > alt.srt
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine=frequency=440:sample_rate=44100 -i alt.srt \
+            -t 5 -map 0 -map 1 -map 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -c:s srt normal.mkv
+          mkvmerge -q -o zlib_altyazi.mkv --compression 2:zlib normal.mkv
+          mkvmerge -q -o zlib_ses.mkv --compression 1:zlib normal.mkv
+          mkvinfo zlib_altyazi.mkv | grep -iE "track type|codec id|compression" || true
           ls -la
 
-      - name: Kotlin derleyicisi
-        run: |
-          curl -sSfL -o kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.4.0/kotlin-compiler-2.4.0.zip
-          unzip -q kotlinc.zip
-
-      - name: Derle
-        run: |
-          ANDROID_JAR=$(ls -d $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -1)
-          echo "android.jar: $ANDROID_JAR"
-          CP="$ANDROID_JAR:$(ls lib/*.jar | tr '\n' ':')"
-          mkdir -p out
-          javac --release 17 -cp "$CP" -d out kontrol/src/LenientMatroskaExtractor.java
-          ./kotlinc/bin/kotlinc -jvm-target 17 -cp "$CP:out" -d out kontrol/src/LenientExtractorsFactory.kt
-          find out -name "*.class"
-
+      - name: Testleri calistir
+        working-directory: kontrol/proje
+        run: gradle --no-daemon testDebugUnitTest
