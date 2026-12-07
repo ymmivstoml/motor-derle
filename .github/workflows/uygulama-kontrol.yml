@@ -1,0 +1,39 @@
+name: Uygulama kontrol (MKV okuyucu derleme testi)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  kontrol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Kutuphaneleri indir (media3 1.10.1)
+        run: |
+          mkdir -p lib && cd lib
+          for a in common extractor container decoder; do
+            curl -sSfL -o $a.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-$a/1.10.1/media3-$a-1.10.1.aar
+            unzip -q -o $a.aar classes.jar && mv classes.jar media3-$a.jar
+          done
+          curl -sSfL -o annotation.jar https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar
+          curl -sSfL -o guava.jar https://repo1.maven.org/maven2/com/google/guava/guava/33.3.1-android/guava-33.3.1-android.jar
+          curl -sSfL -o checker.jar https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.43.0/checker-qual-3.43.0.jar
+          curl -sSfL -o errorprone.jar https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.28.0/error_prone_annotations-2.28.0.jar
+          ls -la
+
+      - name: Kotlin derleyicisi
+        run: |
+          curl -sSfL -o kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip
+          unzip -q kotlinc.zip
+
+      - name: Derle
+        run: |
+          ANDROID_JAR=$(ls -d $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -1)
+          echo "android.jar: $ANDROID_JAR"
+          CP="$ANDROID_JAR:$(ls lib/*.jar | tr '\n' ':')"
+          mkdir -p out
+          javac -source 17 -target 17 -cp "$CP" -d out kontrol/src/LenientMatroskaExtractor.java
+          ./kotlinc/bin/kotlinc -cp "$CP:out" -d out kontrol/src/LenientExtractorsFactory.kt
+          find out -name "*.class"
+
