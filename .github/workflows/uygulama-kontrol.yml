@@ -9,6 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Kutuphaneleri indir (media3 1.10.1)
         run: |
           mkdir -p lib && cd lib
@@ -24,7 +29,7 @@ jobs:
 
       - name: Kotlin derleyicisi
         run: |
-          curl -sSfL -o kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip
+          curl -sSfL -o kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.4.0/kotlin-compiler-2.4.0.zip
           unzip -q kotlinc.zip
 
       - name: Derle
@@ -33,7 +38,7 @@ jobs:
           echo "android.jar: $ANDROID_JAR"
           CP="$ANDROID_JAR:$(ls lib/*.jar | tr '\n' ':')"
           mkdir -p out
-          javac -source 17 -target 17 -cp "$CP" -d out kontrol/src/LenientMatroskaExtractor.java
-          ./kotlinc/bin/kotlinc -cp "$CP:out" -d out kontrol/src/LenientExtractorsFactory.kt
+          javac --release 17 -cp "$CP" -d out kontrol/src/LenientMatroskaExtractor.java
+          ./kotlinc/bin/kotlinc -jvm-target 17 -cp "$CP:out" -d out kontrol/src/LenientExtractorsFactory.kt
           find out -name "*.class"
 
