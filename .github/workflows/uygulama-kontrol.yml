@@ -33,21 +33,10 @@ jobs:
             -t 5 -map 0 -map 1 -map 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -c:s srt normal.mkv
           mkvmerge -q -o zlib_altyazi.mkv --compression 2:zlib normal.mkv
           mkvmerge -q -o zlib_ses.mkv --compression 1:zlib normal.mkv
-          # Dexter dosyalarindaki gibi ContentCompAlgo=0 ACIKCA yazilmis dosya: once
-          # header_removal (algo 3, acikca yazilir) ile olustur, sonra 3'u 0 yap.
-          mkvmerge -q -o hr_altyazi.mkv --compression 2:analyze_header_removal normal.mkv
-          python3 - <<'PY'
-          import sys
-          d = bytearray(open('hr_altyazi.mkv','rb').read())
-          pat = bytes([0x42,0x54,0x81,0x03])
-          n = d.count(pat)
-          print('ContentCompAlgo=3 sayisi:', n)
-          if n != 1:
-              sys.exit('beklenmeyen sayi')
-          i = d.index(pat)
-          d[i+3] = 0
-          open('algo0_altyazi.mkv','wb').write(d)
-          PY
+          # Dexter dosyalarindaki gibi ContentCompAlgo=0 ACIKCA yazilmis dosya.
+          python3 ../../algo0_yap.py zlib_altyazi.mkv algo0_altyazi.mkv
+          mkvinfo -v algo0_altyazi.mkv | grep -iE "codec id|compression|algorithm" || true
+          mkvinfo zlib_altyazi.mkv | grep -iE "EBML void|Tracks|Cluster" | head -5 || true
           mkvinfo zlib_altyazi.mkv | grep -iE "track type|codec id|compression" || true
           ls -la
 
