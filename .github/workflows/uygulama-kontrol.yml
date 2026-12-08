@@ -22,11 +22,11 @@ jobs:
         timeout-minutes: 15
         working-directory: kontrol/proje
         run: |
-          which ffmpeg || echo "ffmpeg yok"
-          export DEBIAN_FRONTEND=noninteractive
-          sudo -E apt-get update -qq
-          which ffmpeg || sudo -E apt-get install -y -qq --no-install-recommends ffmpeg
-          sudo -E apt-get install -y -qq --no-install-recommends mkvtoolnix
+          # Onceki takilmanin sebebi: sudo -E desteklenmiyor, DEBIAN_FRONTEND gecmiyordu ve
+          # bir paket soru sorup bekliyordu.
+          APT="sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120"
+          $APT update -qq
+          $APT install -y -qq --no-install-recommends ffmpeg mkvtoolnix > /dev/null
           mkdir -p ornek && cd ornek
           printf '1\n00:00:00,500 --> 00:00:02,000\nab merhaba\n\n2\n00:00:02,500 --> 00:00:04,000\nab dunya\n' > alt.srt
           ffmpeg -loglevel error -f lavfi -i testsrc=size=160x120:rate=10 -f lavfi -i sine=frequency=440:sample_rate=44100 -i alt.srt \
