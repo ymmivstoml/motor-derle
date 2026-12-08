@@ -1,7 +1,6 @@
 package com.stremio.mobile.player;
 
 import android.util.Log;
-import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Consumer;
@@ -206,7 +205,7 @@ public final class LenientSubtitleParserFactory implements SubtitleParser.Factor
     }
 
     /** BOM > gecerli UTF-8 > dile gore eski Windows kodlamasi. */
-    static String decode(byte[] data, int offset, int length, @Nullable String language) {
+    static String decode(byte[] data, int offset, int length, String language) {
       if (length >= 3
           && (data[offset] & 0xFF) == 0xEF
           && (data[offset + 1] & 0xFF) == 0xBB
@@ -233,7 +232,7 @@ public final class LenientSubtitleParserFactory implements SubtitleParser.Factor
       }
     }
 
-    private static Charset legacyCharset(@Nullable String language) {
+    private static Charset legacyCharset(String language) {
       String lang = language == null ? "" : language.toLowerCase(Locale.ROOT);
       String name;
       if (lang.startsWith("tr") || lang.startsWith("tur")) {
