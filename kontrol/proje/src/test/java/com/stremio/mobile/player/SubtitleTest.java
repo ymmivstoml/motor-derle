@@ -113,6 +113,35 @@ public class SubtitleTest {
     return n;
   }
 
+  /** Indirirken kullanilan istek bicimi: dosya adi ve boyutu ile. */
+  @Test
+  public void dosyaBilgisiyleAltyaziListesi() throws Exception {
+    String plain = "https://opensubtitles-v3.strem.io/subtitles/series/tt0773262:2:11.json";
+    String withFile =
+        "https://opensubtitles-v3.strem.io/subtitles/series/tt0773262:2:11/"
+            + "videoSize=1895824832&filename="
+            + java.net.URLEncoder.encode(
+                    "Dexter (2006) - S02E11 - Left Turn Ahead (1080p BluRay x265 HEVC 10bit AAC 5.1 Silence).mkv",
+                    "UTF-8")
+                .replace("+", "%20")
+            + ".json";
+    for (String u : new String[] {plain, withFile}) {
+      try {
+        String json = new String(download(u), StandardCharsets.UTF_8);
+        Matcher m = Pattern.compile("\"lang\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+        StringBuilder langs = new StringBuilder();
+        int n = 0;
+        while (m.find() && n < 8) { langs.append(m.group(1)).append(','); n++; }
+        int total = json.split("\"url\"").length - 1;
+        System.out.println("LISTE " + (u == plain ? "duz" : "dosyali") + " toplam=" + total + " ilk diller=" + langs);
+        assertTrue("liste bos: " + u, total > 0);
+      } catch (Exception e) {
+        System.out.println("LISTE hata " + u + ": " + e);
+        throw e;
+      }
+    }
+  }
+
   @Test
   public void gercekAltyazilar() throws Exception {
     String listUrl = "https://opensubtitles-v3.strem.io/subtitles/series/tt0773262:2:11.json";
