@@ -108,7 +108,7 @@ index 8a9ee66..f0bc837 100644
      pub fn num_pieces(&self) -> i32 {
          ffi::handle_num_pieces(&self.inner)
 diff --git a/enginefs/src/backend/libtorrent/disk_stream.rs b/enginefs/src/backend/libtorrent/disk_stream.rs
-index 6c476d1..8e02f80 100644
+index 6c476d1..760e826 100644
 --- a/enginefs/src/backend/libtorrent/disk_stream.rs
 +++ b/enginefs/src/backend/libtorrent/disk_stream.rs
 @@ -5,16 +5,13 @@ use std::sync::Arc;
@@ -495,18 +495,20 @@ index 6c476d1..8e02f80 100644
      }
  
      fn wait_for_piece(
-@@ -407,7 +316,10 @@ impl LibtorrentDiskFileStream {
+@@ -407,8 +316,11 @@ impl LibtorrentDiskFileStream {
          cx: &mut std::task::Context<'_>,
      ) -> std::task::Poll<std::io::Result<()>> {
          self.consecutive_waits = self.consecutive_waits.saturating_add(1);
 -        self.prioritize_from(piece);
+-        if !self.is_background_reader() {
 +        // Erken okumada her 16 KiB blok arasinda kisa bir bekleme oluyor; bunu "tikandi" sayip
 +        // on-okumayi her seferinde silip geri koymayalim. ~500 ms veri gelmezse tikandi say.
 +        let flowing = self.last_plan_flowing && self.consecutive_waits < 10;
 +        self.prioritize_from(piece, flowing);
-         if !self.is_background_reader() {
++        if !flowing && !self.is_background_reader() {
              self.escalate_blocked_piece(piece);
          }
+         self.piece_waiter
 @@ -427,11 +339,8 @@ impl LibtorrentDiskFileStream {
              } else {
                  verified_bytes_estimate.div_ceil(self.piece_length) as usize
@@ -653,7 +655,17 @@ index 6c476d1..8e02f80 100644
  
          Poll::Ready(Ok(()))
      }
-@@ -847,7 +783,46 @@ impl Drop for LibtorrentDiskFileStream {
+@@ -816,6 +752,9 @@ impl tokio::io::AsyncSeek for LibtorrentDiskFileStream {
+ 
+         self.current_pos = new_pos.min(self.file_size);
+         self.last_prioritized_piece = -1;
++        // Atlamadan sonra veri gelene kadar on-okuma isteme.
++        self.last_plan_flowing = false;
++        self.consecutive_waits = 0;
+         self.verified_piece = None;
+         self.broker_piece = None;
+         if let Some((_, task)) = self.piece_read.take() {
+@@ -847,7 +786,46 @@ impl Drop for LibtorrentDiskFileStream {
  
  #[cfg(test)]
  mod tests {
