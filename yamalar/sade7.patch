@@ -125,7 +125,7 @@ index 8a9ee66..7e407c7 100644
      pub fn num_pieces(&self) -> i32 {
          ffi::handle_num_pieces(&self.inner)
 diff --git a/enginefs/src/backend/libtorrent/disk_stream.rs b/enginefs/src/backend/libtorrent/disk_stream.rs
-index 6c476d1..2383810 100644
+index 6c476d1..9378ea8 100644
 --- a/enginefs/src/backend/libtorrent/disk_stream.rs
 +++ b/enginefs/src/backend/libtorrent/disk_stream.rs
 @@ -5,16 +5,13 @@ use std::sync::Arc;
@@ -288,7 +288,7 @@ index 6c476d1..2383810 100644
      fn is_background_reader(&self) -> bool {
          self.playback_permit.is_subordinate()
              || matches!(
-@@ -199,58 +235,39 @@ impl LibtorrentDiskFileStream {
+@@ -199,58 +235,42 @@ impl LibtorrentDiskFileStream {
              )
      }
  
@@ -365,11 +365,14 @@ index 6c476d1..2383810 100644
          }
          self.last_prioritized_piece = piece;
 +        self.last_plan_flowing = flowing;
-+        self.send_first_block_hint(piece);
++        // Arka plan okuyuculari (yoklama vb.) izleyicinin ipucunu ezmesin.
++        if !self.is_background_reader() {
++            self.send_first_block_hint(piece);
++        }
  
          if self.is_background_reader() {
              let assignments = if self.handle.have_piece(piece) {
-@@ -271,134 +288,50 @@ impl LibtorrentDiskFileStream {
+@@ -271,134 +291,50 @@ impl LibtorrentDiskFileStream {
              return;
          }
  
@@ -532,7 +535,7 @@ index 6c476d1..2383810 100644
      }
  
      fn wait_for_piece(
-@@ -407,8 +340,11 @@ impl LibtorrentDiskFileStream {
+@@ -407,8 +343,11 @@ impl LibtorrentDiskFileStream {
          cx: &mut std::task::Context<'_>,
      ) -> std::task::Poll<std::io::Result<()>> {
          self.consecutive_waits = self.consecutive_waits.saturating_add(1);
@@ -546,7 +549,7 @@ index 6c476d1..2383810 100644
              self.escalate_blocked_piece(piece);
          }
          self.piece_waiter
-@@ -427,11 +363,8 @@ impl LibtorrentDiskFileStream {
+@@ -427,11 +366,8 @@ impl LibtorrentDiskFileStream {
              } else {
                  verified_bytes_estimate.div_ceil(self.piece_length) as usize
              };
@@ -560,7 +563,7 @@ index 6c476d1..2383810 100644
              let active_presence = self.handle.piece_presence(piece, cluster_end);
              let ready_in_active_window = active_presence
                  .iter()
-@@ -463,6 +396,7 @@ impl LibtorrentDiskFileStream {
+@@ -463,6 +399,7 @@ impl LibtorrentDiskFileStream {
                  auto_managed = status.is_auto_managed,
                  state = status.state,
                  finished = status.is_finished,
@@ -568,7 +571,7 @@ index 6c476d1..2383810 100644
                  "disk-backed download waiting for verified piece"
              );
          }
-@@ -596,7 +530,7 @@ impl LibtorrentDiskFileStream {
+@@ -596,7 +533,7 @@ impl LibtorrentDiskFileStream {
          self.current_pos = self.current_pos.saturating_add((end - start) as u64);
          self.consecutive_waits = 0;
          self.record_first_read(piece, "read-piece-alert");
@@ -577,7 +580,7 @@ index 6c476d1..2383810 100644
          true
      }
  
-@@ -688,36 +622,52 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
+@@ -688,36 +625,52 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
              )));
          }
  
@@ -649,7 +652,7 @@ index 6c476d1..2383810 100644
              Poll::Pending => {
                  self.request_piece_from_libtorrent(piece);
                  self.schedule_retry(cx, Duration::from_millis(25));
-@@ -752,10 +702,7 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
+@@ -752,10 +705,7 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
              }
          }
  
@@ -661,7 +664,7 @@ index 6c476d1..2383810 100644
          let read_poll = {
              let this = self.as_mut().get_mut();
              let (file, scratch) = (&mut this.file, &mut this.scratch);
-@@ -779,6 +726,12 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
+@@ -779,6 +729,12 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
          };
          self.file_cursor = self.file_cursor.saturating_add(read as u64);
  
@@ -674,7 +677,7 @@ index 6c476d1..2383810 100644
          if read == 0
              || (self.current_pos == 0
                  && !self.first_read_logged
-@@ -792,8 +745,15 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
+@@ -792,8 +748,15 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
          buf.put_slice(&self.scratch[..read]);
          self.current_pos = self.current_pos.saturating_add(read as u64);
          self.consecutive_waits = 0;
@@ -692,7 +695,7 @@ index 6c476d1..2383810 100644
  
          Poll::Ready(Ok(()))
      }
-@@ -816,6 +776,9 @@ impl tokio::io::AsyncSeek for LibtorrentDiskFileStream {
+@@ -816,6 +779,9 @@ impl tokio::io::AsyncSeek for LibtorrentDiskFileStream {
  
          self.current_pos = new_pos.min(self.file_size);
          self.last_prioritized_piece = -1;
@@ -702,7 +705,7 @@ index 6c476d1..2383810 100644
          self.verified_piece = None;
          self.broker_piece = None;
          if let Some((_, task)) = self.piece_read.take() {
-@@ -847,7 +810,46 @@ impl Drop for LibtorrentDiskFileStream {
+@@ -847,7 +813,46 @@ impl Drop for LibtorrentDiskFileStream {
  
  #[cfg(test)]
  mod tests {
@@ -1312,7 +1315,7 @@ index 1ff1b97..c78727b 100644
  vcpkg_from_github(
 diff --git a/vcpkg-overlays/libtorrent/stremio-first-block.patch b/vcpkg-overlays/libtorrent/stremio-first-block.patch
 new file mode 100644
-index 0000000..b511cf0
+index 0000000..b75eb4c
 --- /dev/null
 +++ b/vcpkg-overlays/libtorrent/stremio-first-block.patch
 @@ -0,0 +1,134 @@
@@ -1374,7 +1377,7 @@ index 0000000..b511cf0
 + 
 + #if TORRENT_ABI_VERSION == 1
 +diff --git a/src/torrent.cpp b/src/torrent.cpp
-+index 9b0ac0b..2c90654 100644
++index 9b0ac0b..210adaa 100644
 +--- a/src/torrent.cpp
 ++++ b/src/torrent.cpp
 +@@ -5523,6 +5523,24 @@ namespace {
@@ -1413,12 +1416,12 @@ index 0000000..b511cf0
 + 		auto const critical_piece_it = std::upper_bound(m_time_critical_pieces.begin()
 + 			, m_time_critical_pieces.end(), p);
 + 		m_time_critical_pieces.insert(critical_piece_it, p);
-+@@ -11261,6 +11283,15 @@ namespace {
-+ 			interesting_blocks.insert(interesting_blocks.end()
-+ 				, backup.begin(), backup.end());
++@@ -11290,6 +11312,15 @@ namespace {
++ 					, interesting_blocks, pi);
++ 			}
 + 
 ++			// stremio: the reader needs this piece from first_block on; ask for
-++			// those blocks first (in order), the earlier ones afterwards
+++			// those blocks first (in order; also in busy mode), the earlier ones afterwards
 ++			if (i->first_block > 0)
 ++			{
 ++				int const first = i->first_block;
@@ -1426,9 +1429,9 @@ index 0000000..b511cf0
 ++					, [first](piece_block const& b) { return b.block_index >= first; });
 ++			}
 ++
-+ 			bool busy_mode = false;
-+ 
-+ 			if (interesting_blocks.empty())
++ 			// we can't pick anything from this piece, we're done with it.
++ 			// move on to the next one
++ 			if (interesting_blocks.empty()) break;
 +diff --git a/src/torrent_handle.cpp b/src/torrent_handle.cpp
 +index 69f3976..c26797f 100644
 +--- a/src/torrent_handle.cpp
