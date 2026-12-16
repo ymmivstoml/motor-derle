@@ -830,7 +830,7 @@ index 0f48e92..3fcf90c 100644
          let session = self.session.read().await;
          session
 diff --git a/enginefs/src/backend/libtorrent/playback.rs b/enginefs/src/backend/libtorrent/playback.rs
-index 68b60fc..d50f6bd 100644
+index 68b60fc..450e8b4 100644
 --- a/enginefs/src/backend/libtorrent/playback.rs
 +++ b/enginefs/src/backend/libtorrent/playback.rs
 @@ -705,6 +705,12 @@ impl LibtorrentPlaybackCoordinator {
@@ -1038,7 +1038,42 @@ index 68b60fc..d50f6bd 100644
                      state.schedule_idle_if_needed(Instant::now());
                      (baseline_priority, changes, state.active_playback_permits())
                  };
-@@ -1896,11 +2008,28 @@ impl LibtorrentPlaybackCoordinator {
+@@ -1751,24 +1863,21 @@ impl LibtorrentPlaybackCoordinator {
+                 return Ok(());
+             }
+         }
+-        let file_count = entry
+-            .layout
+-            .get()
+-            .map(|layout| layout.files.len())
+-            .unwrap_or(0);
+-        let zeros = vec![0; file_count];
+-        let priorities_changed = {
+-            let state = entry.state.lock().await;
+-            !zeros.is_empty() && state.acknowledged_priorities.as_deref() != Some(zeros.as_slice())
+-        };
+-        if priorities_changed {
+-            self.apply_file_priorities(info_hash, &zeros).await?;
++        // Dosya onceliklerine dokunma (0'a cekmek, yolda olan bloklari .parts dosyasina
++        // yazdiriyor, sonraki 0->1 geciste "file too short" hatasina yol aciyordu).
++        // Bunun yerine butun parcalari 0'a cek: torrent hicbir sey indirmez.
++        {
++            let session = self.session.read().await;
++            if let Ok(mut handle) = session.find_torrent(info_hash) {
++                handle.clear_piece_deadlines();
++                let num_pieces = handle.num_pieces();
++                handle.set_piece_priorities((0..num_pieces).map(|piece| (piece, 0)));
++            }
+         }
+ 
+         let mut state = entry.state.lock().await;
+         if state.generation == generation {
+             state.phase = LibtorrentNetworkPhase::PausedIdle;
+-            state.acknowledged_priorities = (!zeros.is_empty()).then_some(zeros);
+             if clear_selection {
+                 state.selected_file = None;
+                 state.selected_priority = 0;
+@@ -1896,11 +2005,28 @@ impl LibtorrentPlaybackCoordinator {
      }
  }
  
@@ -1068,7 +1103,7 @@ index 68b60fc..d50f6bd 100644
      priorities[file_idx] = priority;
      Ok(priorities)
  }
-@@ -1932,11 +2061,10 @@ mod tests {
+@@ -1932,11 +2058,10 @@ mod tests {
  
      #[test]
      fn priority_vector_size_is_constant_operation_for_large_torrent() {
@@ -1345,6 +1380,25 @@ index 1a5da51..c2f56e8 100644
      pub async fn get_all_statistics(&self) -> HashMap<String, crate::backend::EngineStats> {
          let engines = self.engines.read().await;
          let mut stats = HashMap::new();
+diff --git a/server/src/cache_cleaner.rs b/server/src/cache_cleaner.rs
+index 73dc4ac..eb43168 100644
+--- a/server/src/cache_cleaner.rs
++++ b/server/src/cache_cleaner.rs
+@@ -176,6 +176,14 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
+                             || protected_paths.iter().any(|p| path.starts_with(p));
+ 
+                         if let Ok(metadata) = entry.metadata() {
++                            // Gercek disk kullanimi: komsu bolum dosyalari seyrek (sparse) olusuyor,
++                            // len() tam boyutu gosterip onbellegi buyuk sandiriyordu.
++                            #[cfg(unix)]
++                            let size = {
++                                use std::os::unix::fs::MetadataExt;
++                                metadata.blocks().saturating_mul(512)
++                            };
++                            #[cfg(not(unix))]
+                             let size = metadata.len();
+ 
+                             if is_protected {
 diff --git a/server/src/routes/engine.rs b/server/src/routes/engine.rs
 index 4e3a0ac..a31b9cb 100644
 --- a/server/src/routes/engine.rs
