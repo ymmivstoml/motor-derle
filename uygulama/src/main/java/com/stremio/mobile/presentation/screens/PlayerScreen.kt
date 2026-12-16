@@ -99,6 +99,7 @@ import com.stremio.mobile.presentation.components.ThemedIconButton
 @Composable
 fun PlayerScreen(
     player: com.stremio.mobile.player.Player?,
+    isSeries: Boolean = false,
     activeUri: String?,
     title: String,
     onAttachView: (View) -> Unit,
@@ -1022,8 +1023,11 @@ fun PlayerScreen(
         }
 
         // Introyu gec: dizide ilk 10 dakikada, 8 sn gorunur; +85 sn ileri atlar.
-        val isSeriesPlayback = nextVideo?.seriesInfo != null
-        val introWindow = isSeriesPlayback && positionMs in 5_000L..600_000L
+        val isSeriesPlayback = isSeries || nextVideo?.seriesInfo != null
+        // Sadece bolumun basindan izlerken (2. dakikadan once baslamissa) goster.
+        var introEligible by remember(activeUri) { mutableStateOf<Boolean?>(null) }
+        if (introEligible == null && positionMs > 0L) introEligible = positionMs < 120_000L
+        val introWindow = isSeriesPlayback && introEligible == true && positionMs in 5_000L..600_000L
         var introShownAt by remember(activeUri) { mutableStateOf<Long?>(null) }
         var introUsed by remember(activeUri) { mutableStateOf(false) }
         LaunchedEffect(introWindow, activeUri) {
@@ -1213,13 +1217,17 @@ fun NextEpisodePopup(
     // Geri sayim: otomatik siradaki bolum aciksa 10 sn sonra (jenerigi beklemeden) gecer.
     // Video durdurulunca sayim da durur.
     var secondsLeft by remember(video.id) { mutableStateOf(10) }
+    var fired by remember(video.id) { mutableStateOf(false) }
     if (autoPlay) {
         LaunchedEffect(video.id, isPlaying) {
             while (isPlaying && secondsLeft > 0) {
                 kotlinx.coroutines.delay(1_000)
                 secondsLeft--
             }
-            if (secondsLeft == 0) onPlayNext()
+            if (secondsLeft == 0 && !fired) {
+                fired = true
+                onPlayNext()
+            }
         }
     }
     Row(

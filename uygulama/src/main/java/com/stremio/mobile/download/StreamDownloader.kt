@@ -493,8 +493,10 @@ object StreamDownloader {
             val remaining = (item.total - item.downloaded).coerceAtLeast(0L)
             val free = runCatching { item.partFile.parentFile?.usableSpace ?: Long.MAX_VALUE }
                 .getOrDefault(Long.MAX_VALUE)
-            if (remaining > 0 && free < remaining * 2 + 300L * 1024 * 1024) {
-                item.status = "Yeterli boş alan yok: ${formatGb(remaining * 2)} gerekiyor, ${formatGb(free)} boş"
+            // Kaldigi yerden devam ederken motor kopyasinin cogu zaten diskte: tek kat yeter.
+            val factor = if (item.downloaded > 0) 1 else 2
+            if (remaining > 0 && free < remaining * factor + 300L * 1024 * 1024) {
+                item.status = "Yeterli boş alan yok: ${formatGb(remaining * factor)} gerekiyor, ${formatGb(free)} boş"
                 item.paused = true
                 return
             }

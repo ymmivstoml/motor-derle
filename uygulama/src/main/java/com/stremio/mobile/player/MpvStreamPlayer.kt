@@ -145,6 +145,10 @@ class MpvStreamPlayer(
             )
             initialized = true
             applyVolumeBoost()
+            pendingSpeed?.let { speed ->
+                pendingSpeed = null
+                runCatching { MPVLib.setPropertyDouble("speed", speed.toDouble()) }
+            }
             applyResizeMode()
             applySubtitleStyle()
             loadIfReady()
@@ -212,8 +216,14 @@ class MpvStreamPlayer(
         runCatching { MPVLib.setPropertyDouble("volume", volumeBoost * 100.0) }
     }
 
+    /** Oynatici hazir olmadan istenen hiz (bolumden bolume tasinan hiz); hazir olunca uygulanir. */
+    private var pendingSpeed: Float? = null
+
     override fun setPlaybackSpeed(speed: Float) {
-        if (!initialized) return
+        if (!initialized) {
+            pendingSpeed = speed
+            return
+        }
         MPVLib.setPropertyDouble("speed", speed.toDouble())
         publishState()
     }

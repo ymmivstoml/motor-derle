@@ -543,6 +543,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
             if (isPlayerOpen) {
                 val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
                 PlayerScreen(
+                    isSeries = streamsState.isSeries,
                     player = viewModel.getPlayer(),
                     activeUri = playbackState.activeUri,
                     title = playbackState.title ?: "Stream",

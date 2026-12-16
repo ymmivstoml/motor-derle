@@ -314,7 +314,8 @@ fun StreamsSheet(
 
                     state.seasonDownloadSeason?.let { season ->
                         Text(
-                            text = "Sezon $season indirme: bir sezon paketi seç (adında \"Season\", \"S0$season\" ya da \"Complete\" geçen, " +
+                            text = "Sezon $season indirme: bir sezon paketi seç (adında \"Season\", \"" +
+                                String.format(java.util.Locale.US, "S%02d", season) + "\" ya da \"Complete\" geçen, " +
                                 "büyük boyutlu torrent). Seçtiğin paketten bütün bölümler sırayla iner.",
                             color = Color.White,
                             fontSize = 13.sp,

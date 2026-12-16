@@ -1057,6 +1057,7 @@ class MainViewModel(
         // Bolum listesini ekranda gostermeden sessizce yukle; karar verince ya dogrudan
         // oynat ya da hedef bolumun kaynak listesini ac (liste ekranda bir an gorunmesin).
         streams.value = StreamsUiState(forItem = item, isOpen = false, isLoading = true, isSeries = true)
+        android.widget.Toast.makeText(appContext, "${item.name} açılıyor…", android.widget.Toast.LENGTH_SHORT).show()
         streamsJob = viewModelScope.launch {
             warmUpServerInBackground()
             val videos = runCatching {
@@ -1448,7 +1449,10 @@ class MainViewModel(
     }
 
     fun backToEpisodes() {
+        streamsJob?.cancel()
         streams.value = streams.value.copy(
+            isLoading = false,
+            pendingAddons = emptyList(),
             seasonDownloadSeason = null,
             selectedVideoId = null,
             selectedEpisodeLabel = null,
@@ -1783,12 +1787,12 @@ class MainViewModel(
      * Ayni paketten bolumler sirayla iner (biri bitince digeri baslar).
      */
     fun downloadSeason(option: StreamOption) {
+        // Sezon secim modundan cik (kaynak listesi tekrar normal oynatsin).
+        streams.value = streams.value.copy(seasonDownloadSeason = null)
         val st = streams.value
         val item = st.forItem ?: return downloadStream(option)
         val tramvai = (option.core.stream.source as? com.stremio.core.types.resource.Stream.Source.Tramvai)
             ?.value ?: return downloadStream(option)
-        // Sezon secim modundan cik (kaynak listesi tekrar normal oynatsin).
-        streams.value = streams.value.copy(seasonDownloadSeason = null)
         val currentVideoId = option.core.streamRequest.path.id
         val season = st.episodes.firstOrNull { it.videoId == currentVideoId }?.season
             ?: st.selectedSeason ?: return downloadStream(option)
@@ -2153,6 +2157,8 @@ class MainViewModel(
             return
         }
         val next = nextVideo.value
+        // Geri sayim siradaki bolumu zaten aramaya basladiysa tekrar baslatma.
+        if (nextVideoJob?.isActive == true) return
         if (profileSettings.value?.bingeWatching == true && next != null) {
             playNextVideo(next)
         } else {
@@ -2164,6 +2170,8 @@ class MainViewModel(
     fun playNextVideo(video: com.stremio.core.types.resource.Video) {
         val item = streams.value.forItem ?: return
         playbackRepository.reportNextVideo()
+        // Popup bir daha acilip geri sayimi yeniden baslatmasin (arama yarida kesiliyordu).
+        dismissedNextVideoId = video.id
         showNextVideoPopup.value = false
         streams.value = streams.value.copy(
             selectedVideoId = video.id,
