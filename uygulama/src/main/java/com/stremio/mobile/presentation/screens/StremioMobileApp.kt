@@ -131,6 +131,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                     onCloseDetails = viewModel::closeDetails,
                     onToggleLibrary = viewModel::toggleLibrary,
                     onOpenStreams = viewModel::openStreams,
+                    onOpenEpisodes = viewModel::openEpisodes,
                     onStartServer = viewModel::startServer,
                     onStopServer = viewModel::stopServer,
                     onCheckServer = viewModel::checkServerWorking,
@@ -667,6 +668,7 @@ private fun BoardScreen(
     onCloseDetails: () -> Unit,
     onToggleLibrary: (CatalogItem) -> Unit,
     onOpenStreams: (CatalogItem) -> Unit,
+    onOpenEpisodes: (CatalogItem) -> Unit,
     onStartServer: () -> Unit,
     onStopServer: () -> Unit,
     onCheckServer: () -> Unit,
@@ -714,6 +716,23 @@ private fun BoardScreen(
     onIgnoreUpdate: (String) -> Unit,
 ) {
     var settingsSubScreen by rememberSaveable { mutableStateOf(SettingsSubScreen.Main) }
+    // Kutuphane sekmesi (Kutuphane / Izlediklerim / kullanici listesi) ve "Ekle" penceresi.
+    var libraryTab by rememberSaveable { mutableStateOf(com.stremio.mobile.presentation.components.LIBRARY_TAB_LIBRARY) }
+    var addToListItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var showCreateList by remember { mutableStateOf(false) }
+    val userLists by com.stremio.mobile.data.UserListsStore.lists.collectAsStateWithLifecycle()
+    addToListItem?.let { target ->
+        com.stremio.mobile.presentation.components.AddToListSheet(
+            item = target,
+            onDismiss = { addToListItem = null },
+        )
+    }
+    if (showCreateList) {
+        com.stremio.mobile.presentation.components.CreateListDialog(
+            onDismiss = { showCreateList = false },
+            onCreated = { id -> libraryTab = id },
+        )
+    }
 
     LaunchedEffect(state.selectedSection) {
         if (state.selectedSection != MainSection.Settings) {
@@ -810,13 +829,18 @@ private fun BoardScreen(
                             )
                         }
                     }
-                    if (state.continueWatching.items.isNotEmpty() || state.continueWatching.isLoading) {
-                        item(contentType = "shelf") {
-                            PosterShelf(
-                                shelf = state.continueWatching,
-                                mode = ShelfMode.Continue,
-                                // Devam et: detay sayfasi yerine dogrudan kalinan/siradaki bolum.
-                                onItemClick = onOpenStreams
+                    if (state.continueWatching.items.isNotEmpty()) {
+                        item(contentType = "watching") {
+                            // Izlediklerim: en fazla 2 kart; "Tumunu gor" kutuphanedeki sekmeye gider.
+                            com.stremio.mobile.presentation.components.WatchingSection(
+                                items = state.continueWatching.items,
+                                onPlay = onOpenStreams,
+                                onEpisodes = onOpenEpisodes,
+                                onAdd = { addToListItem = it },
+                                onSeeAll = {
+                                    libraryTab = com.stremio.mobile.presentation.components.LIBRARY_TAB_WATCHING
+                                    onSelectSection(MainSection.Library)
+                                },
                             )
                         }
                     }
@@ -909,7 +933,78 @@ private fun BoardScreen(
                 }
 
                 MainSection.Library -> {
-                    item { SectionTitle("Library") }
+                    item { SectionTitle("Kütüphane") }
+                    item {
+                        com.stremio.mobile.presentation.components.LibraryTabsRow(
+                            selected = libraryTab,
+                            onSelect = { libraryTab = it },
+                            onCreateList = { showCreateList = true },
+                        )
+                    }
+                    val selectedList = userLists.firstOrNull { it.id == libraryTab }
+                    if (libraryTab == com.stremio.mobile.presentation.components.LIBRARY_TAB_WATCHING) {
+                        val watching = state.continueWatching.items
+                        if (watching.isEmpty()) {
+                            item { EmptyState("Henüz izlemeye başladığın bir şey yok.") }
+                        }
+                        watching.forEach { watchingItem ->
+                            item {
+                                com.stremio.mobile.presentation.components.WatchingCard(
+                                    item = watchingItem,
+                                    onPlay = { onOpenStreams(watchingItem) },
+                                    onEpisodes = { onOpenEpisodes(watchingItem) },
+                                    onAdd = { addToListItem = watchingItem },
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        }
+                    } else if (selectedList != null) {
+                        item {
+                            com.stremio.mobile.presentation.components.UserListHeader(
+                                name = selectedList.name,
+                                count = selectedList.items.size,
+                                onDelete = {
+                                    com.stremio.mobile.data.UserListsStore.delete(selectedList.id)
+                                    libraryTab = com.stremio.mobile.presentation.components.LIBRARY_TAB_LIBRARY
+                                },
+                            )
+                        }
+                        if (selectedList.items.isEmpty()) {
+                            item { EmptyState("Bu liste boş. Bir dizinin/filmin \"Ekle\" düğmesiyle ekleyebilirsin.") }
+                        }
+                        selectedList.items.chunked(3).forEach { rowItems ->
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    rowItems.forEach { listItem ->
+                                        val catalogItem = CatalogItem(
+                                            id = listItem.id,
+                                            type = listItem.type,
+                                            name = listItem.name,
+                                            poster = listItem.poster,
+                                            background = null,
+                                            releaseInfo = null,
+                                            imdbRating = null,
+                                        )
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            PosterTile(
+                                                item = catalogItem,
+                                                mode = if (catalogItem.type == "series") ShelfMode.Series else ShelfMode.Movie,
+                                                onClick = { onOpenDetails(catalogItem) }
+                                            )
+                                        }
+                                    }
+                                    repeat(3 - rowItems.size) {
+                                        Box(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     item {
                         LibraryFiltersRow(
                             libraryWithFilters = state.libraryWithFilters,
@@ -947,6 +1042,7 @@ private fun BoardScreen(
                         }
                     }
                 }
+                    }
 
                 MainSection.Downloads -> {
                     item {

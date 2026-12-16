@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -159,7 +160,12 @@ fun PlayerScreen(
         mutableIntStateOf(initialStreamState?.subtitleOffset?.roundToInt() ?: profileSettings?.subtitlesOffset ?: initialSubtitlePrefs.second)
     }
     var subtitleDelayMs by remember(activeUri, player) {
-        mutableLongStateOf(initialStreamState?.subtitleDelay ?: 0L)
+        // Ayni sezon paketinden sonraki bolume gecince altyazi gecikmesi korunur.
+        mutableLongStateOf(
+            initialStreamState?.subtitleDelay
+                ?: PlaybackCarry.delayFor(activeUri)
+                ?: 0L,
+        )
     }
     val subtitleStyle = remember(
         subtitleSizePercent,
@@ -184,6 +190,11 @@ fun PlayerScreen(
     // UI Configuration
     var resizeMode by remember { mutableStateOf(PlayerResizeMode.FIT) }
     var showControls by remember { mutableStateOf(true) }
+    // Ekran kilidi ve uyku zamanlayicisi.
+    var locked by remember { mutableStateOf(false) }
+    var lockHintVisible by remember { mutableStateOf(false) }
+    var showExtras by remember { mutableStateOf(false) }
+    var sleepMessage by remember { mutableStateOf<String?>(null) }
     var lastActivityTime by remember { mutableStateOf(System.currentTimeMillis()) }
     val coroutineScope = rememberCoroutineScope()
     var singleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -297,6 +308,15 @@ fun PlayerScreen(
         showSubtitleDialog = false
         showStatsPanel = false
         torrentStats = null
+    }
+
+    // Bolumden bolume oynatma hizi korunur (her bolumde yeni oynatici aciliyor, hiz 1x'e donuyordu).
+    LaunchedEffect(player) {
+        val carried = PlaybackCarry.speed
+        if (player != null && abs(carried - 1.0f) > 0.01f) {
+            player.setPlaybackSpeed(carried)
+            currentSpeed = carried
+        }
     }
 
     LaunchedEffect(runtimeState) {
@@ -548,7 +568,7 @@ fun PlayerScreen(
         currentSpeed = currentSpeed,
         resizeMode = resizeMode,
         title = title,
-        showControls = showControls,
+        showControls = showControls && !locked,
         hasInfoHash = infoHash != null,
         isStatsVisible = showStatsPanel,
         canSelectSubtitles = runtimeState.subtitleTracks.isNotEmpty(),
@@ -557,6 +577,7 @@ fun PlayerScreen(
         volumeFraction = volumeFraction,
     )
     val controlsActions = PlayerControlsActions(
+        onShowExtras = { showExtras = true },
         onBack = onBack,
         onPlayPause = {
             val willPause = isPlaying
@@ -584,6 +605,7 @@ fun PlayerScreen(
             val nextSpeed = speedOptions[(currentIndex + 1) % speedOptions.size]
             currentSpeed = nextSpeed
             player?.setPlaybackSpeed(nextSpeed)
+            PlaybackCarry.speed = nextSpeed
             resetActivityTimer()
         },
         onCycleAspect = {
@@ -688,7 +710,14 @@ fun PlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .playerGestures(
+                .then(
+                    if (locked) {
+                        // Kilitliyken dokunus sadece kilit simgesini gosterir.
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures(onTap = { lockHintVisible = true })
+                        }
+                    } else {
+                        Modifier.playerGestures(
                     state = gestureState,
                     audioManager = audioManager,
                     activity = activity,
@@ -734,6 +763,8 @@ fun PlayerScreen(
                     onSeekCommit = { seekToSilently(it) },
                     key1 = player,
                     key2 = activeUri,
+                )
+                    },
                 )
         )
 
@@ -939,12 +970,137 @@ fun PlayerScreen(
                     video = nextVideo,
                     onPlayNext = onPlayNext,
                     onDismiss = onDismissNextVideoPopup,
+                    autoPlay = profileSettings?.bingeWatching == true && !PlaybackCarry.sleepAtEpisodeEnd,
+                    isPlaying = isPlaying,
                 )
+            }
+        }
+
+        if (locked && lockHintVisible) {
+            LaunchedEffect(lockHintVisible) {
+                kotlinx.coroutines.delay(3_000)
+                lockHintVisible = false
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 20.dp, top = 40.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xE6141422))
+                    .combinedClickable(
+                        onClick = { lockHintVisible = true },
+                        onLongClick = {
+                            locked = false
+                            lockHintVisible = false
+                            showControls = true
+                        },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Açmak için basılı tut", color = Color.White, fontSize = 13.sp)
+            }
+        }
+
+        sleepMessage?.let { message ->
+            LaunchedEffect(message) {
+                kotlinx.coroutines.delay(4_000)
+                sleepMessage = null
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 40.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xE6141422))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Text(message, color = Color.White, fontSize = 13.sp)
+            }
+        }
+
+        // Introyu gec: dizide ilk 10 dakikada, 8 sn gorunur; +85 sn ileri atlar.
+        val isSeriesPlayback = nextVideo?.seriesInfo != null
+        val introWindow = isSeriesPlayback && positionMs in 5_000L..600_000L
+        var introShownAt by remember(activeUri) { mutableStateOf<Long?>(null) }
+        var introUsed by remember(activeUri) { mutableStateOf(false) }
+        LaunchedEffect(introWindow, activeUri) {
+            if (introWindow && introShownAt == null) {
+                introShownAt = System.currentTimeMillis()
+                kotlinx.coroutines.delay(8_000)
+                introUsed = true
+            }
+        }
+        if (introWindow && !introUsed && introShownAt != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 20.dp, bottom = 90.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xE6141422))
+                    .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(99.dp))
+                    .clickable {
+                        introUsed = true
+                        val target = (positionMs + 85_000L).coerceAtMost((durationMs - 5_000L).coerceAtLeast(0L))
+                        seekToSilently(target)
+                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text("İntroyu geç  »", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
 
     }
 }
+
+    // Uyku zamanlayicisi: sure dolunca videoyu durdur.
+    val sleepPlayer by androidx.compose.runtime.rememberUpdatedState(player)
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1_000)
+            val at = PlaybackCarry.sleepAtMs
+            if (at != null && System.currentTimeMillis() >= at) {
+                PlaybackCarry.sleepAtMs = null
+                sleepPlayer?.pause()
+                sleepMessage = "Uyku zamanlayıcısı: video durduruldu"
+            }
+        }
+    }
+
+    if (showExtras) {
+        PlayerExtrasDialog(
+            locked = locked,
+            onDismiss = { showExtras = false },
+            onLock = {
+                showExtras = false
+                locked = true
+                showControls = false
+                lockHintVisible = true
+            },
+            onSleep = { minutes ->
+                showExtras = false
+                when (minutes) {
+                    null -> {
+                        PlaybackCarry.sleepAtMs = null
+                        PlaybackCarry.sleepAtEpisodeEnd = false
+                        sleepMessage = "Uyku zamanlayıcısı kapandı"
+                    }
+                    -1 -> {
+                        PlaybackCarry.sleepAtMs = null
+                        PlaybackCarry.sleepAtEpisodeEnd = true
+                        sleepMessage = "Bu bölüm bitince duracak"
+                    }
+                    else -> {
+                        PlaybackCarry.sleepAtEpisodeEnd = false
+                        PlaybackCarry.sleepAtMs = System.currentTimeMillis() + minutes * 60_000L
+                        sleepMessage = "$minutes dakika sonra duracak"
+                    }
+                }
+            },
+        )
+    }
 
     // Audio Tracks Dialogue
     if (showAudioDialog) {
@@ -987,6 +1143,7 @@ fun PlayerScreen(
             },
             onSubtitleDelayChange = { delay ->
                 subtitleDelayMs = delay
+                PlaybackCarry.rememberDelay(activeUri, delay)
                 onSubtitleStyleChanged(subtitleStyle.copy(delayMs = delay))
             },
             onImportLocalSubtitle = {
@@ -1050,7 +1207,21 @@ fun NextEpisodePopup(
     video: com.stremio.core.types.resource.Video,
     onPlayNext: () -> Unit,
     onDismiss: () -> Unit,
+    autoPlay: Boolean = false,
+    isPlaying: Boolean = true,
 ) {
+    // Geri sayim: otomatik siradaki bolum aciksa 10 sn sonra (jenerigi beklemeden) gecer.
+    // Video durdurulunca sayim da durur.
+    var secondsLeft by remember(video.id) { mutableStateOf(10) }
+    if (autoPlay) {
+        LaunchedEffect(video.id, isPlaying) {
+            while (isPlaying && secondsLeft > 0) {
+                kotlinx.coroutines.delay(1_000)
+                secondsLeft--
+            }
+            if (secondsLeft == 0) onPlayNext()
+        }
+    }
     Row(
         modifier = Modifier
             .width(300.dp)
@@ -1082,7 +1253,8 @@ fun NextEpisodePopup(
         ) {
             val seriesInfo = video.seriesInfo
             Text(
-                text = if (seriesInfo != null) "Next: S${seriesInfo.season}E${seriesInfo.episode}" else "Next Episode",
+                text = (if (seriesInfo != null) "Sonraki: S${seriesInfo.season}B${seriesInfo.episode}" else "Sonraki bölüm") +
+                    if (autoPlay) " · $secondsLeft sn" else "",
                 color = MutedText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -1927,4 +2099,67 @@ private fun themedSurfaceColor(): Color {
     } else {
         GlassSurface
     }
+}
+
+/** Bolumden bolume tasinan oynatici ayarlari (uygulama acik kaldigi surece). */
+object PlaybackCarry {
+    @Volatile var speed: Float = 1.0f
+    /** Uyku zamanlayicisi: bu zamanda (duvar saati, ms) video durur. */
+    @Volatile var sleepAtMs: Long? = null
+    /** Uyku zamanlayicisi: bolum bitince dur (siradaki bolume gecme). */
+    @Volatile var sleepAtEpisodeEnd: Boolean = false
+    private var delayPack: String? = null
+    private var delayMs: Long = 0L
+
+    /** "http://127.0.0.1:11470/<hash>/<dosya>" -> hash (torrent degilse null). */
+    private fun packOf(uri: String?): String? {
+        val path = uri?.substringAfter("127.0.0.1:11470/", "")?.takeIf { it.isNotEmpty() } ?: return null
+        return path.substringBefore('/').takeIf { it.length == 40 }?.lowercase()
+    }
+
+    fun rememberDelay(uri: String?, delay: Long) {
+        delayPack = packOf(uri) ?: return
+        delayMs = delay
+    }
+
+    fun delayFor(uri: String?): Long? {
+        val pack = packOf(uri) ?: return null
+        return if (pack == delayPack && delayMs != 0L) delayMs else null
+    }
+}
+
+/** Oynatici "Uyku zamanlayicisi · Kilit" penceresi. */
+@Composable
+private fun PlayerExtrasDialog(
+    locked: Boolean,
+    onDismiss: () -> Unit,
+    onLock: () -> Unit,
+    onSleep: (Int?) -> Unit,
+) {
+    val sleepActive = PlaybackCarry.sleepAtMs != null || PlaybackCarry.sleepAtEpisodeEnd
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Uyku zamanlayıcısı") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val remainingMin = PlaybackCarry.sleepAtMs?.let { ((it - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0) }
+                if (remainingMin != null) Text("Şu an: $remainingMin dk kaldı", color = MutedText, fontSize = 13.sp)
+                if (PlaybackCarry.sleepAtEpisodeEnd) Text("Şu an: bölüm sonunda duracak", color = MutedText, fontSize = 13.sp)
+                listOf(15, 30, 45, 60).forEach { minutes ->
+                    androidx.compose.material3.TextButton(onClick = { onSleep(minutes) }) { Text("$minutes dakika") }
+                }
+                androidx.compose.material3.TextButton(onClick = { onSleep(-1) }) { Text("Bu bölüm bitince") }
+                if (sleepActive) {
+                    androidx.compose.material3.TextButton(onClick = { onSleep(null) }) { Text("Kapat") }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                if (!locked) {
+                    androidx.compose.material3.TextButton(onClick = onLock) {
+                        Text("🔒  Ekranı kilitle (yanlışlıkla dokunmaya karşı)")
+                    }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Kapat") } },
+    )
 }

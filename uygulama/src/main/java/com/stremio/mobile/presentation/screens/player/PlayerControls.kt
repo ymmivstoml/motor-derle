@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FastRewind
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Speed
@@ -118,6 +119,8 @@ class PlayerControlsActions(
     val onShowAudio: () -> Unit,
     val onToggleStats: () -> Unit,
     val onDownload: () -> Unit = {},
+    /** Uyku zamanlayicisi / ekran kilidi penceresi. */
+    val onShowExtras: () -> Unit = {},
     /** Kullanici kontrollerle ugrasirken (or. zaman cubugunu surukluyorken) kontroller kapanmasin. */
     val onUserActivity: () -> Unit = {},
 )
@@ -313,6 +316,19 @@ fun ClassicPlayerControls(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        IconButton(
+                            onClick = actions.onShowExtras,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Bedtime,
+                                contentDescription = "Uyku zamanlayıcısı ve kilit",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                         if (state.hasInfoHash) {
                             IconButton(
                                 onClick = actions.onToggleStats,
@@ -659,6 +675,16 @@ private fun ModernTopPill(
                         onClick = {
                             moreExpanded = false
                             actions.onToggleMute()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Uyku zamanlayıcısı · Kilit", color = Color.White) },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Bedtime, contentDescription = null, tint = Color.White)
+                        },
+                        onClick = {
+                            moreExpanded = false
+                            actions.onShowExtras()
                         },
                     )
                     if (state.hasInfoHash) {

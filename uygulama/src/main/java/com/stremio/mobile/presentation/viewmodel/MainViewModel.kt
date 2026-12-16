@@ -1424,6 +1424,16 @@ class MainViewModel(
         com.stremio.mobile.data.StreamSortPrefs.set(appContext, criterion)
     }
 
+    /** Izlediklerim karti "Bolumler": dizide bolum listesini, filmde detay sayfasini acar. */
+    fun openEpisodes(item: CatalogItem) {
+        if (item.type != "series") {
+            openDetails(item)
+            return
+        }
+        streamsJob?.cancel()
+        streamsJob = launchStreamsMenuJob(item)
+    }
+
     /** Bolum listesindeki "Bu sezonu indir": sezonun ilk bolumunun kaynaklarini paket secimi icin ac. */
     fun startSeasonDownload(season: Int) {
         val first = streams.value.episodes
@@ -2132,6 +2142,12 @@ class MainViewModel(
     /** Called when ExoPlayer reaches the end of the current stream. */
     fun onPlaybackEnded() {
         if (reportToCore) playbackRepository.reportEnded()
+        // Uyku zamanlayicisi "bolum bitince": siradaki bolume gecme, oynaticiyi kapat.
+        if (com.stremio.mobile.presentation.screens.PlaybackCarry.sleepAtEpisodeEnd) {
+            com.stremio.mobile.presentation.screens.PlaybackCarry.sleepAtEpisodeEnd = false
+            closePlayer()
+            return
+        }
         val next = nextVideo.value
         if (profileSettings.value?.bingeWatching == true && next != null) {
             playNextVideo(next)
