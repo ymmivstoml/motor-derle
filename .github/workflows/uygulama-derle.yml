@@ -54,4 +54,5 @@ jobs:
 
       - name: Hata ozeti
         if: always()
-        run: grep -E "^e: |error:|FAILURE|What went wrong" -A3 derleme.log | head -150 || true
+        run: |
+          grep -E "^e: |error:|FAILURE|What went wrong" -A3 derleme.log | head -150 || true
