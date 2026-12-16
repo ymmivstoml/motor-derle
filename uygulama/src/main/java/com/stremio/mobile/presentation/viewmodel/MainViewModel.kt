@@ -2223,7 +2223,13 @@ class MainViewModel(
                     candidate != null || done
                 }
             } }
-            picked?.let { playStream(it) }
+            if (picked != null) {
+                playStream(picked!!)
+            } else {
+                // Siradaki bolum icin kaynak bulunamadi: son karede donup kalmasin.
+                android.widget.Toast.makeText(appContext, "Sıradaki bölüm için kaynak bulunamadı", android.widget.Toast.LENGTH_LONG).show()
+                closePlayer()
+            }
         }
     }
 
