@@ -55,11 +55,17 @@ fun DownloadsSection(
 ) {
     val context = LocalContext.current
     var groups by remember { mutableStateOf(emptyList<DownloadGroup>()) }
+    var storage by remember { mutableStateOf<Pair<Long, Long>?>(null) }
 
     LaunchedEffect(Unit) {
+        var tick = 0
         while (true) {
             // Dosya taramasi arka planda: kaydirirken takilma yapmasin.
             groups = withContext(Dispatchers.IO) { StreamDownloader.groups(context) }
+            if (tick % 5 == 0) {
+                storage = withContext(Dispatchers.IO) { StreamDownloader.storageInfo(context) }
+            }
+            tick++
             delay(2000)
         }
     }
@@ -74,8 +80,17 @@ fun DownloadsSection(
             color = Color.White,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 10.dp, top = 4.dp)
+            modifier = Modifier.padding(bottom = 4.dp, top = 4.dp)
         )
+        storage?.let { (free, used) ->
+            fun gb(bytes: Long) = String.format(java.util.Locale("tr"), "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+            Text(
+                text = "Boş alan ${gb(free)}  ·  İndirilenler ${gb(used)}",
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 13.sp,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
 
         // Inen ve duraklatilmis olanlar
         StreamDownloader.active.forEach { item ->

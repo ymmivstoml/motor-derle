@@ -568,7 +568,7 @@ fun PlayerScreen(
         currentSpeed = currentSpeed,
         resizeMode = resizeMode,
         title = title,
-        showControls = showControls && !locked,
+        showControls = showControls && !locked && !PipState.active,
         hasInfoHash = infoHash != null,
         isStatsVisible = showStatsPanel,
         canSelectSubtitles = runtimeState.subtitleTracks.isNotEmpty(),
@@ -833,7 +833,7 @@ fun PlayerScreen(
         }
 
         // Floating Stats Overlay Panel
-        if (showStatsPanel && torrentStats != null) {
+        if (showStatsPanel && torrentStats != null && !PipState.active) {
             // Full-screen backdrop detector to close the stats panel when clicking outside
             Box(
                 modifier = Modifier
@@ -945,7 +945,7 @@ fun PlayerScreen(
         }
 
         // No Seeds / Too Slow Banner ΓÇö independent of showControls, opposite corner from the next-episode popup
-        if (showNoSeedsBanner) {
+        if (showNoSeedsBanner && !PipState.active) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -960,7 +960,7 @@ fun PlayerScreen(
         }
 
         // Next Episode Popup — shown near the end of an episode, independent of showControls, no animation
-        if (showNextVideoPopup && nextVideo != null) {
+        if (showNextVideoPopup && nextVideo != null && !PipState.active) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -1033,7 +1033,7 @@ fun PlayerScreen(
                 introUsed = true
             }
         }
-        if (introWindow && !introUsed && introShownAt != null) {
+        if (introWindow && !introUsed && introShownAt != null && !PipState.active) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -2162,4 +2162,9 @@ private fun PlayerExtrasDialog(
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Kapat") } },
     )
+}
+
+/** Resim icinde resim (kucuk pencere) acik mi: acikken oynatici kontrolleri gizlenir. */
+object PipState {
+    var active by androidx.compose.runtime.mutableStateOf(false)
 }

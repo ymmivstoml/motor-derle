@@ -188,6 +188,19 @@ object StreamDownloader {
         return File(dir, "$baseName.mp4")
     }
 
+    private fun formatGb(bytes: Long): String =
+        String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+
+    /** Indirme klasorunun bulundugu yerde bos alan ve indirilenlerin toplam boyutu (bayt). */
+    fun storageInfo(context: Context): Pair<Long, Long> {
+        val dir = root(context)
+        val free = runCatching { dir.usableSpace }.getOrDefault(0L)
+        val used = runCatching {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+        return free to used
+    }
+
     private fun partOf(finalFile: File) = File(finalFile.parentFile, finalFile.name + PART_SUFFIX)
     private fun watchOf(finalFile: File) = File(finalFile.parentFile, finalFile.name + WATCH_SUFFIX)
 
@@ -475,6 +488,16 @@ object StreamDownloader {
             }
             item.downloaded = if (append) existing else 0L
             writeMeta(item)
+            // Yer kontrolu: indirme sirasinda motorun kopyasi da diskte durur (bitince silinir),
+            // yani kalan boyutun yaklasik 2 kati + 300 MB bos yer gerekir.
+            val remaining = (item.total - item.downloaded).coerceAtLeast(0L)
+            val free = runCatching { item.partFile.parentFile?.usableSpace ?: Long.MAX_VALUE }
+                .getOrDefault(Long.MAX_VALUE)
+            if (remaining > 0 && free < remaining * 2 + 300L * 1024 * 1024) {
+                item.status = "Yeterli boş alan yok: ${formatGb(remaining * 2)} gerekiyor, ${formatGb(free)} boş"
+                item.paused = true
+                return
+            }
             item.status = "İniyor"
 
             connection.inputStream.use { input ->

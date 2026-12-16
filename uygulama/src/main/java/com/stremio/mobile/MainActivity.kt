@@ -49,6 +49,9 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        addOnPictureInPictureModeChangedListener { info ->
+            com.stremio.mobile.presentation.screens.PipState.active = info.isInPictureInPictureMode
+        }
         requestNotificationPermission()
         viewModel.acceptIntent(intent)
 
@@ -75,6 +78,20 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         com.stremio.mobile.server.ServerService.cancelPendingShutdown()
         viewModel.onAppForegrounded()
+    }
+
+    /** Video oynarken ana ekrana gidilince kucuk pencerede (resim icinde resim) devam et. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= 26 && viewModel.shouldEnterPip()) {
+            runCatching {
+                enterPictureInPictureMode(
+                    android.app.PictureInPictureParams.Builder()
+                        .setAspectRatio(android.util.Rational(16, 9))
+                        .build(),
+                )
+            }
+        }
     }
 
     override fun onStop() {

@@ -1424,6 +1424,10 @@ class MainViewModel(
         com.stremio.mobile.data.StreamSortPrefs.set(appContext, criterion)
     }
 
+    /** Ana ekrana gidilirken video oynuyorsa kucuk pencereye (PiP) gec. */
+    fun shouldEnterPip(): Boolean =
+        playerOpen.value && playbackRepository.getPlayer()?.runtimeState?.value?.isPlaying == true
+
     /** Izlediklerim karti "Bolumler": dizide bolum listesini, filmde detay sayfasini acar. */
     fun openEpisodes(item: CatalogItem) {
         if (item.type != "series") {
