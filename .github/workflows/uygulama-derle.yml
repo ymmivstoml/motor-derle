@@ -1,0 +1,57 @@
+name: Uygulama derleme kontrolu
+
+on:
+  workflow_dispatch:
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Bu depo
+        uses: actions/checkout@v7
+        with:
+          path: derle
+
+      - name: Uygulama deposu
+        uses: actions/checkout@v7
+        with:
+          repository: ymmivstoml/stremio-android
+          path: app-repo
+          submodules: false
+
+      - name: core-kotlin alt modulu
+        working-directory: app-repo
+        run: git submodule update --init --depth 1 streamio-core-kotlin
+
+      - name: Bizim kaynaklari uygula
+        run: |
+          rm -rf app-repo/app/src/main/java app-repo/app/src/main/res app-repo/app/src/main/assets
+          cp -r derle/uygulama/src/main/* app-repo/app/src/main/
+          cp derle/uygulama/build.gradle.kts derle/uygulama/proguard-rules.pro app-repo/app/
+
+      - name: Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Gradle onbellek
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-app-${{ hashFiles('app-repo/gradle/wrapper/gradle-wrapper.properties', 'derle/uygulama/build.gradle.kts') }}
+
+      - name: Kotlin derle
+        working-directory: app-repo
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileDebugKotlin --stacktrace --no-daemon 2>&1 | tee ../derleme.log
+          test ${PIPESTATUS[0]} -eq 0
+        shell: bash
+
+      - name: Hata ozeti
+        if: always()
+        run: grep -E "^e: |error:|FAILURE|What went wrong" -A3 derleme.log | head -150 || true
