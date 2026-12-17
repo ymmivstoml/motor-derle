@@ -387,6 +387,28 @@ class StremioCore(context: Context) {
     fun getMetaDetails(): MetaDetails = Core.getState(Field.META_DETAILS)
 
     /** The episodes/videos of the loaded meta item, once it is ready (empty otherwise). */
+    /** Bolumu elle izlendi/izlenmedi yapar (MetaDetails o dizi icin yuklu olmali). */
+    fun markVideoWatched(videoId: String, watched: Boolean): Boolean = runCatching {
+        val video = extractVideos(getMetaDetails()).firstOrNull { it.id == videoId }
+            ?: return@runCatching false
+        dispatch(
+            Action(
+                Action.Type.MetaDetails(
+                    com.stremio.core.runtime.msg.ActionMetaDetails(
+                        com.stremio.core.runtime.msg.ActionMetaDetails.Args.MarkVideoAsWatched(
+                            com.stremio.core.runtime.msg.ActionMetaDetails.VideoState(
+                                video = video,
+                                isWatched = watched,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            Field.META_DETAILS,
+        )
+        true
+    }.getOrDefault(false)
+
     fun extractVideos(details: MetaDetails): List<Video> {
         val content = details.metaItem?.content
         return if (content is LoadableMetaItem.Content.Ready) content.value.videos else emptyList()

@@ -1081,6 +1081,7 @@ class MainViewModel(
                     thumbnail = video.thumbnail,
                     releaseDate = formatReleaseDate(video.released),
                     watched = video.watched,
+                    progress = video.progress?.let { p -> (if (p > 1.0) p / 100.0 else p).toFloat() },
                     isCurrent = video.currentVideo,
                 )
             }
@@ -1234,6 +1235,7 @@ class MainViewModel(
                             thumbnail = video.thumbnail,
                             releaseDate = formatReleaseDate(video.released),
                             watched = video.watched,
+                    progress = video.progress?.let { p -> (if (p > 1.0) p / 100.0 else p).toFloat() },
                             isCurrent = video.currentVideo,
                         )
                     }
@@ -1423,6 +1425,28 @@ class MainViewModel(
     fun selectStreamSortCriterion(criterion: StreamSortCriterion) {
         streams.value = streams.value.copy(sortCriterion = criterion)
         com.stremio.mobile.data.StreamSortPrefs.set(appContext, criterion)
+    }
+
+    /** Bolum listesinde uzun basma: bolumu izlendi / izlenmedi yap. */
+    fun toggleEpisodeWatched(episode: com.stremio.mobile.data.model.EpisodeOption) {
+        val newState = !episode.watched
+        val ok = core.markVideoWatched(episode.videoId, newState)
+        if (ok) {
+            streams.value = streams.value.copy(
+                episodes = streams.value.episodes.map {
+                    if (it.videoId == episode.videoId) it.copy(watched = newState) else it
+                },
+            )
+        }
+        android.widget.Toast.makeText(
+            appContext,
+            when {
+                !ok -> "İşaretlenemedi, listeyi kapatıp tekrar aç"
+                newState -> "İzlendi olarak işaretlendi"
+                else -> "İzlenmedi olarak işaretlendi"
+            },
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 
     /** Ana ekrana gidilirken video oynuyorsa kucuk pencereye (PiP) gec. */

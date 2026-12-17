@@ -3,6 +3,7 @@ package com.stremio.mobile.presentation.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +81,7 @@ fun StreamsSheet(
     onRetry: (() -> Unit)? = null,
     onDownloadSeason: ((StreamOption) -> Unit)? = null,
     onStartSeasonDownload: ((Int) -> Unit)? = null,
+    onToggleEpisodeWatched: ((EpisodeOption) -> Unit)? = null,
 ) {
     // Dizide torrent kaynagina indir denince: sadece bu bolum mu, tum sezon mu?
     var downloadChoice by remember { mutableStateOf<StreamOption?>(null) }
@@ -259,7 +261,8 @@ fun StreamsSheet(
                     items(filteredEpisodes, key = { it.videoId }) { episode ->
                         EpisodeRow(
                             episode = episode,
-                            onClick = { onSelectEpisode(episode) }
+                            onClick = { onSelectEpisode(episode) },
+                            onLongClick = onToggleEpisodeWatched?.let { cb -> { cb(episode) } },
                         )
                     }
                 }
@@ -429,9 +432,11 @@ private fun StreamsMessage(
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun EpisodeRow(
     episode: EpisodeOption,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     ThemedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -441,7 +446,7 @@ private fun EpisodeRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(if (episode.isCurrent) Color(0x332A2042) else Color.Transparent)
-                .clickable(onClick = onClick)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -492,7 +497,7 @@ private fun EpisodeRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "E${episode.episode}. ${episode.title}",
-                color = Color.White,
+                color = if (episode.watched) Color.White.copy(alpha = 0.55f) else Color.White,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -508,13 +513,35 @@ private fun EpisodeRow(
                 )
             }
         }
-            if (episode.watched) {
+            val partial = episode.progress?.takeIf { !episode.watched && it > 0.01f && it < 0.95f }
+            if (partial != null) {
+                // Yarim kalan bolum: ince ilerleme cubugu.
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .width(44.dp)
+                        .height(4.dp)
                         .clip(CircleShape)
-                        .background(AccentPurple)
-                )
+                        .background(Color.White.copy(alpha = 0.15f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(partial)
+                            .height(4.dp)
+                            .background(AccentPurple)
+                    )
+                }
+            }
+            if (episode.watched) {
+                // Izlenen bolum: acik "Izlendi" etiketi.
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(AccentPurple.copy(alpha = 0.85f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("✓ İzlendi", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

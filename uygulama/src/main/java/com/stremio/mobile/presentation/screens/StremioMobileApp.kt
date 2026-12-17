@@ -282,6 +282,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                     onStartSeasonDownload = viewModel::startSeasonDownload,
                     onRetry = viewModel::retryStreams,
                     onSelectEpisode = viewModel::selectEpisode,
+                    onToggleEpisodeWatched = viewModel::toggleEpisodeWatched,
                     onSelectSeason = viewModel::selectSeason,
                     onSelectProvider = viewModel::selectStreamProvider,
                     onSelectSortCriterion = viewModel::selectStreamSortCriterion,

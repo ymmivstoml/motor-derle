@@ -9,4 +9,6 @@ data class EpisodeOption(
     val releaseDate: String?,
     val watched: Boolean,
     val isCurrent: Boolean,
+    /** Izleme ilerlemesi 0..1 (yarim kalan bolum icin), bilinmiyorsa null. */
+    val progress: Float? = null,
 )
