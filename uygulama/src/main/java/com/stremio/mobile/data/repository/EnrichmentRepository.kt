@@ -183,7 +183,9 @@ class EnrichmentRepository(context: Context) {
         val q = "SELECT ?p ?nm ?img ?r ?n WHERE{?x wdt:P345 \"${sparqlEscape(imdbId)}\"." +
             "{?x wdt:P161 ?p.BIND(1 AS ?r)}UNION{?x wdt:P57 ?p.BIND(2 AS ?r)}" +
             "?p wikibase:sitelinks ?n.OPTIONAL{?p wdt:P18 ?img}" +
-            "SERVICE wikibase:label{bd:serviceParam wikibase:language \"en,tr\".?p rdfs:label ?nm}}"
+            "OPTIONAL{?p rdfs:label ?nen.FILTER(lang(?nen)=\"en\")}" +
+            "OPTIONAL{?p rdfs:label ?ntr.FILTER(lang(?ntr)=\"tr\")}" +
+            "BIND(COALESCE(?nen,?ntr) AS ?nm)}"
         val rows = sparql(q) ?: return null
         data class Acc(val qid: String, val name: String, var photo: String?, val role: String, val links: Int)
         val byPerson = LinkedHashMap<String, Acc>()
@@ -489,7 +491,10 @@ class EnrichmentRepository(context: Context) {
             "FILTER NOT EXISTS{?w wdt:P31 ?b.VALUES ?b{wd:Q21191270 wd:Q3464665 wd:Q1983062}}" +
             "BIND(EXISTS{?w wdt:P31 ?k.VALUES ?k{wd:Q5398426 wd:Q1259759 wd:Q526877 wd:Q63952888 wd:Q117467246}}AS ?s)" +
             "OPTIONAL{?w wdt:P577 ?d}" +
-            "SERVICE wikibase:label{bd:serviceParam wikibase:language \"tr,en\".?w rdfs:label ?l}}"
+            // Etiket servisi bazen QID donduruyor (ornek: Top Gun); etiketleri dogrudan al.
+            "OPTIONAL{?w rdfs:label ?ltr.FILTER(lang(?ltr)=\"tr\")}" +
+            "OPTIONAL{?w rdfs:label ?len.FILTER(lang(?len)=\"en\")}" +
+            "BIND(COALESCE(?ltr,?len) AS ?l)}"
 
     /** Wikidata SPARQL sorgusu; satirlar degisken -> deger. Hata olursa null. */
     private fun sparql(query: String): List<Map<String, String>>? {
