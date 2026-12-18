@@ -207,17 +207,24 @@ fun PosterTile(
                 )
             }
 
-            ShelfMode.Movie -> {
-                if (item.inCinema) {
+            ShelfMode.Movie, ShelfMode.Series -> {
+                val rating = item.imdbRating?.takeIf { it.isNotBlank() && it.toFloatOrNull()?.let { r -> r > 0f } != false }
+                if (rating != null) {
+                    ImdbBadge(
+                        rating = rating,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                    )
+                }
+                if (mode == ShelfMode.Movie && item.inCinema) {
                     CinemaBadge(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 8.dp),
+                            .align(if (rating != null) Alignment.BottomCenter else Alignment.TopCenter)
+                            .padding(vertical = 8.dp),
                     )
                 }
             }
-
-            ShelfMode.Series -> Unit
         }
 
         if (mode == ShelfMode.Continue && item.type == "series" && item.remainingEpisodes != null && item.remainingEpisodes > 0) {
@@ -330,6 +337,22 @@ private fun AddBadge(
             )
         }
     }
+}
+
+/** Kucuk altin IMDb puani rozeti ("★ 7.8"). */
+@Composable
+private fun ImdbBadge(rating: String, modifier: Modifier = Modifier) {
+    Text(
+        text = "★ $rating",
+        color = com.stremio.mobile.core.theme.AccentGold,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.ExtraBold,
+        maxLines = 1,
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xB307070D))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }
 
 @Composable

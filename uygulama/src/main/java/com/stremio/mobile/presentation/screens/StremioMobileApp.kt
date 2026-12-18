@@ -205,30 +205,34 @@ fun StremioMobileApp(viewModel: MainViewModel) {
 
             state.selectedDetails?.let { details ->
                 BackHandler(onBack = viewModel::closeDetails)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0x99000000))
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null
-                        ) { viewModel.closeDetails() }
-                ) {
-                    DetailSheet(
-                        details = details,
-                        inLibrary = state.library.items.any { it.id == details.item.id && it.type == details.item.type },
-                        onBack = viewModel::closeDetails,
-                        onToggleLibrary = { viewModel.toggleLibrary(details.item) },
-                        onOpenStreams = { viewModel.openStreams(details.item) },
-                        onRetry = viewModel::retryDetails,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .clickable(
-                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                indication = null
-                            ) {} // Block click propagation
-                    )
-                }
+                DetailScreen(
+                    details = details,
+                    inLibrary = state.library.items.any { it.id == details.item.id && it.type == details.item.type },
+                    onBack = viewModel::closeDetails,
+                    onToggleLibrary = { viewModel.toggleLibrary(details.item) },
+                    onOpenStreams = { viewModel.openStreams(details.item) },
+                    onOpenEpisodes = { viewModel.openEpisodes(details.item) },
+                    onSetWatched = { watched -> viewModel.markMetaWatched(watched) },
+                    onRate = { status -> viewModel.rate(status) },
+                    onOpenPerson = { person -> viewModel.openPerson(person) },
+                    onGenreClick = {},
+                    onRetry = viewModel::retryDetails,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            state.selectedPerson?.let { person ->
+                BackHandler(onBack = viewModel::closePerson)
+                PersonScreen(
+                    person = person,
+                    libraryItems = state.library.items,
+                    onBack = viewModel::closePerson,
+                    onOpenItem = { item ->
+                        viewModel.closePerson()
+                        viewModel.openDetails(item)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
 
             state.selectedAddonDetails?.let { details ->
@@ -423,7 +427,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = update.info.releaseNotes.ifBlank { "A new version of Stremio is available." },
+                                    text = update.info.releaseNotes.ifBlank { "Kadraj'ın yeni bir sürümü hazır." },
                                     color = MutedText,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
@@ -615,7 +619,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                                     lineHeight = 16.sp
                                 )
                                 Text(
-                                    text = "Stremio separate analytics notice:\nNote that the official Stremio backend services, addons, or streaming server core run independently and may collect separate telemetry from this app.",
+                                    text = "Kadraj ayrı analiz bildirimi:\nNote that the official Stremio backend services, addons, or streaming server core run independently and may collect separate telemetry from this app.",
                                     color = MutedText,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
