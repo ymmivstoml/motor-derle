@@ -103,6 +103,11 @@ class MainViewModel(
     private var enrichingId: String? = null
     private var personJob: Job? = null
     private var watchedLibraryJob: Job? = null
+    /** Izlenenler son yuklendigi an; izlendi bilgisi degismediyse 60 sn icinde tekrar yukleme. */
+    @Volatile private var watchedLibraryLoadedAt = 0L
+    @Volatile private var watchedLibraryDirty = true
+    /** Izlenenler yuklenirken kullanici kitaplik filtresi secerse, sonda bu geri yuklenir. */
+    @Volatile private var userLibraryRequestDuringWatched: com.stremio.core.models.LibraryWithFilters.LibraryRequest? = null
     /** Izlenenler yuklenirken core kitaplik alani gecici olarak baska secimde; ekrana yansitma. */
     @Volatile private var suppressLibraryUpdates = false
     private val continueWatching = MutableStateFlow(CatalogShelf(title = "Continue Watching"))
@@ -1039,6 +1044,7 @@ class MainViewModel(
     }
 
     fun openDiscoverCatalog(request: com.stremio.core.types.addon.ResourceRequest, title: String) {
+        pendingDiscoverGenre = null
         isDiscoverSeeAll.value = true
         discoverCatalogRequest.value = request
         discoverCatalogTitle.value = title
@@ -1462,6 +1468,7 @@ class MainViewModel(
 
     /** Bolum listesinde uzun basma: bolumu izlendi / izlenmedi yap. */
     fun toggleEpisodeWatched(episode: com.stremio.mobile.data.model.EpisodeOption) {
+        watchedLibraryDirty = true
         val newState = !episode.watched
         val ok = core.markVideoWatched(episode.videoId, newState)
         if (ok) {
@@ -2206,6 +2213,7 @@ class MainViewModel(
 
     /** Called when ExoPlayer reaches the end of the current stream. */
     fun onPlaybackEnded() {
+        watchedLibraryDirty = true
         if (reportToCore) playbackRepository.reportEnded()
         // Uyku zamanlayicisi "bolum bitince": siradaki bolume gecme, oynaticiyi kapat.
         if (com.stremio.mobile.presentation.screens.PlaybackCarry.sleepAtEpisodeEnd) {
@@ -2672,10 +2680,10 @@ class MainViewModel(
                             }.map { it.name }
                             val cast = meta.links.filter {
                                 it.category.equals("cast", ignoreCase = true) || it.category.equals("actor", ignoreCase = true)
-                            }.map { it.name }.take(8)
+                            }.map { it.name }.distinct().take(8)
                             val director = meta.links.filter {
                                 it.category.equals("director", ignoreCase = true) || it.category.equals("directors", ignoreCase = true)
-                            }.map { it.name }.take(4)
+                            }.map { it.name }.distinct().take(4)
                             val writers = meta.links.filter {
                                 it.category.equals("writer", ignoreCase = true) || it.category.equals("writers", ignoreCase = true)
                             }.map { it.name }.distinct().take(4)
@@ -2887,6 +2895,7 @@ class MainViewModel(
 
     /** Detaydaki yapimi tamamen izlendi / izlenmedi yapar. */
     fun markMetaWatched(watched: Boolean) {
+        watchedLibraryDirty = true
         val ok = coreHasDetailsLoaded() && core.markMetaWatched(watched)
         if (ok) {
             selectedDetails.value?.let { d -> selectedDetails.value = d.copy(item = d.item.copy(watched = watched)) }
@@ -2902,6 +2911,7 @@ class MainViewModel(
 
     /** Detaydaki dizinin bir sezonunu izlendi / izlenmedi yapar. */
     fun markSeasonWatched(season: Int, watched: Boolean) {
+        watchedLibraryDirty = true
         val ok = coreHasDetailsLoaded() && core.markSeasonWatched(season, watched)
         if (ok) {
             streams.value = streams.value.copy(
@@ -2950,8 +2960,16 @@ class MainViewModel(
      * sayfa sayfa okunur ve sonunda onceki secim geri yuklenir. Bu sirada normal kitaplik
      * ekrani eski haliyle kalir.
      */
+    fun markWatchedLibraryDirty() {
+        watchedLibraryDirty = true
+    }
+
     fun loadWatchedLibrary() {
         if (watchedLibraryJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (!watchedLibraryDirty && watchedLibrary.value.isNotEmpty() && now - watchedLibraryLoadedAt < 60_000L) return
+        watchedLibraryDirty = false
+        userLibraryRequestDuringWatched = null
         watchedLibraryJob = viewModelScope.launch {
             isWatchedLibraryLoading.value = true
             val previous = runCatching { core.getLibrary().selected?.request }.getOrNull()
@@ -2965,15 +2983,35 @@ class MainViewModel(
                         .getOrDefault(emptyList())
                 }
                 watchedLibrary.value = result
+                watchedLibraryLoadedAt = System.currentTimeMillis()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                watchedLibraryDirty = true
+                throw e
             } finally {
-                suppressLibraryUpdates = false
-                val restore = previous ?: com.stremio.core.models.LibraryWithFilters.LibraryRequest(
-                    type = null,
-                    sort = com.stremio.core.models.LibraryWithFilters.Sort.LAST_WATCHED,
-                    page = 1L,
-                )
-                runCatching { catalogRepository.loadLibrary(restore) }
-                isWatchedLibraryLoading.value = false
+                val restore = userLibraryRequestDuringWatched
+                    ?: previous
+                    ?: com.stremio.core.models.LibraryWithFilters.LibraryRequest(
+                        type = null,
+                        sort = com.stremio.core.models.LibraryWithFilters.Sort.LAST_WATCHED,
+                        page = 1L,
+                    )
+                userLibraryRequestDuringWatched = null
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { catalogRepository.loadLibrary(restore) }
+                    // Ekrana once geri yuklenen secim yansisin, sonra guncellemeleri ac.
+                    runCatching {
+                        awaitLibrary { l ->
+                            val r = l.selected?.request
+                            r != null && r.type == restore.type && r.sort == restore.sort && r.page == restore.page
+                        }
+                    }
+                    suppressLibraryUpdates = false
+                    runCatching {
+                        libraryWithFilters.value = core.getLibrary()
+                        library.value = catalogRepository.currentLibraryShelf()
+                    }
+                    isWatchedLibraryLoading.value = false
+                }
             }
         }
     }
@@ -3230,6 +3268,12 @@ class MainViewModel(
     }
 
     fun selectLibraryFilter(request: com.stremio.core.models.LibraryWithFilters.LibraryRequest) {
+        if (watchedLibraryJob?.isActive == true) {
+            // Izlenenler yuklemesini birak; bitiste kullanicinin yeni secimi geri yuklenir.
+            userLibraryRequestDuringWatched = request
+            watchedLibraryJob?.cancel()
+            return
+        }
         viewModelScope.launch {
             try {
                 catalogRepository.loadLibrary(request)
@@ -3248,7 +3292,14 @@ class MainViewModel(
         return discover.selectable.extra
             .firstOrNull { it.name.equals("genre", ignoreCase = true) }
             ?.options
-            ?.firstOrNull { it.value?.equals(genre.trim(), ignoreCase = true) == true }
+            ?.firstOrNull { opt -> opt.value?.let { com.stremio.mobile.presentation.screens.genreMatches(it, genre) } == true }
+    }
+
+    /** Tur bulunamadi: bekleyen secimi birak, yukleniyor durumunu kapat, kullaniciya soyle. */
+    private fun failPendingGenre() {
+        pendingDiscoverGenre = null
+        discoverCatalog.value = discoverCatalog.value.copy(isLoading = false)
+        toast("Bu tür bu katalogda yok")
     }
 
     /** Bekleyen tur secimini uygular ya da bir adim daha (tur -> "top" katalog) dener. */
@@ -3260,7 +3311,7 @@ class MainViewModel(
         val option = genreOptionFor(discover, type, genre)
         if (option != null) {
             pendingDiscoverGenre = null
-            if (!option.selected) selectDiscoverFilter(option.request)
+            if (!option.selected) applyDiscoverRequest(option.request)
             return
         }
         val selected = discover.selected?.request ?: return
@@ -3268,10 +3319,10 @@ class MainViewModel(
         val top = discover.selectable.catalogs.firstOrNull {
             it.request.path.id == "top" && it.request.path.type.equals(type, ignoreCase = true)
         }
-        if (top != null && selected.path.id != "top") {
-            selectDiscoverFilter(top.request)
+        if (top != null && selected.path.id != "top" && top.request != selected) {
+            applyDiscoverRequest(top.request)
         } else {
-            pendingDiscoverGenre = null // bu turde boyle bir tur yok; katalog oldugu gibi kalsin
+            failPendingGenre() // bu turde boyle bir tur yok; katalog oldugu gibi kalsin
         }
     }
 
@@ -3279,6 +3330,7 @@ class MainViewModel(
     fun openDiscoverGenre(type: String, genre: String) {
         if (genre.isBlank()) return
         closeDetails()
+        clearSearch()
         val itemType = if (type.equals("series", true)) "series" else "movie"
         selectedSection.value = MainSection.Discover
         isDiscoverSeeAll.value = false
@@ -3291,25 +3343,31 @@ class MainViewModel(
         if (direct != null) {
             pendingDiscoverGenre = null
             discoverCatalogTitle.value = "Discover"
-            selectDiscoverFilter(direct.request)
+            applyDiscoverRequest(direct.request)
             return
         }
-        pendingDiscoverGenre = itemType to genre
         val sameType = discover.selected?.request?.path?.type.equals(itemType, ignoreCase = true)
         val next = if (sameType) {
             discover.selectable.catalogs.firstOrNull { it.request.path.id == "top" }?.request
         } else {
             discover.selectable.types.firstOrNull { it.type.equals(itemType, ignoreCase = true) }?.request
         }
-        if (next != null) {
-            discoverCatalogTitle.value = "Discover"
-            selectDiscoverFilter(next)
-        } else {
-            pendingDiscoverGenre = null
+        if (next == null || next == discover.selected?.request) {
+            failPendingGenre()
+            return
         }
+        pendingDiscoverGenre = itemType to genre
+        discoverCatalogTitle.value = "Discover"
+        applyDiscoverRequest(next)
     }
 
+    /** Kullanici bir filtre secti: bekleyen "detaydan tur" secimi iptal. */
     fun selectDiscoverFilter(request: com.stremio.core.types.addon.ResourceRequest) {
+        pendingDiscoverGenre = null
+        applyDiscoverRequest(request)
+    }
+
+    private fun applyDiscoverRequest(request: com.stremio.core.types.addon.ResourceRequest) {
         discoverCatalogRequest.value = request
         discoverCatalog.value = discoverCatalog.value.copy(isLoading = true, seeAllRequest = request)
         viewModelScope.launch {

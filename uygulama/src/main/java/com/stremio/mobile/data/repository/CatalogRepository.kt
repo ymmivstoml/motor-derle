@@ -20,7 +20,14 @@ class CatalogRepository(private val core: StremioCore) {
     fun getLibraryFlow(): Flow<com.stremio.core.models.LibraryWithFilters> = core.library()
 
     fun getLibraryShelfFlow(): Flow<CatalogShelf> {
-        return core.library().map { libraryWithFilters ->
+        return core.library().map { libraryWithFilters -> libraryShelfOf(libraryWithFilters) }
+    }
+
+    /** Su anki core kitaplik durumu (ekrandaki kitaplik listesini elle tazelemek icin). */
+    fun currentLibraryShelf(): CatalogShelf = libraryShelfOf(core.getLibrary())
+
+    private fun libraryShelfOf(libraryWithFilters: com.stremio.core.models.LibraryWithFilters): CatalogShelf {
+        return run {
             val catalogItems = libraryWithFilters.catalog.map { item ->
                 CatalogItem(
                     id = item.id,

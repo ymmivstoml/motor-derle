@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -144,6 +145,21 @@ private val genreNamesTr = mapOf(
 
 fun genreLabelTr(value: String): String = genreNamesTr[value.trim().lowercase()] ?: value
 
+private fun normGenre(value: String): String =
+    value.trim().lowercase(java.util.Locale.ROOT).replace("i̇", "i").replace('-', ' ').replace(Regex("\\s+"), " ")
+
+/**
+ * Katalogdaki tur degeri [optionValue] ile aranan tur [query] ayni mi (buyuk/kucuk harf,
+ * tire ve Turkce/Ingilizce ad farki gozetmeden: "Bilim Kurgu" == "Sci-Fi").
+ */
+fun genreMatches(optionValue: String, query: String): Boolean {
+    if (optionValue.trim().equals(query.trim(), ignoreCase = true)) return true
+    val q = normGenre(query)
+    if (normGenre(optionValue) == q) return true
+    val tr = genreNamesTr[optionValue.trim().lowercase()] ?: return false
+    return normGenre(tr) == q
+}
+
 private val genreGradients = listOf(
     listOf(Color(0xFFFF5A5F), Color(0xFF7C2D4F)),
     listOf(Color(0xFF7C5CFF), Color(0xFF2B1B6B)),
@@ -225,11 +241,21 @@ fun DiscoverGenresMode(
     val genreExtra = discover.genreExtra()
     val selectedRequest = discover.selected?.request
     // Secili katalogda tur yoksa ayni turun "Popüler" (top) kataloguna gec.
+    // Bu moda her giriste en fazla bir kez otomatik gecis (katalog arasinda gidip gelmesin).
+    var autoSwitched by remember { mutableStateOf(false) }
     LaunchedEffect(selectedRequest, genreExtra == null) {
-        if (genreExtra == null) {
-            discover.selectable.catalogs
-                .firstOrNull { it.request.path.id == "top" && !it.selected }
-                ?.let { onSelectRequest(it.request) }
+        if (genreExtra == null && !autoSwitched) {
+            val type = discover.selectedType()
+            val candidates = discover.selectable.catalogs.filter {
+                !it.selected && it.request.path.id == "top" && it.request.path.type.equals(type, ignoreCase = true)
+            }
+            // Cinemeta "top" katalogunun tur secenekleri oldugu biliniyor; once onu dene.
+            val target = candidates.firstOrNull { it.request.base.contains("cinemeta", ignoreCase = true) }
+                ?: candidates.firstOrNull()
+            if (target != null) {
+                autoSwitched = true
+                onSelectRequest(target.request)
+            }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -496,11 +522,21 @@ fun DiscoverYearsMode(
     val yearExtra = discover.yearExtra()
     val selectedRequest = discover.selected?.request
     // Secili katalogda yil secimi yoksa ayni turun "year" (Yeni) kataloguna gec.
+    var autoSwitched by remember { mutableStateOf(false) }
     LaunchedEffect(selectedRequest, yearExtra == null) {
-        if (yearExtra == null) {
-            discover.selectable.catalogs
-                .firstOrNull { it.request.path.id == "year" && !it.selected }
-                ?.let { onSelectRequest(it.request) }
+        if (yearExtra == null && !autoSwitched) {
+            val type = discover.selectedType()
+            // Ayni turde, istegi yil degeri tasiyan (ya da Cinemeta'nin) "year" katalogu.
+            val target = discover.selectable.catalogs.firstOrNull {
+                !it.selected && it.request.path.id == "year" &&
+                    it.request.path.type.equals(type, ignoreCase = true) &&
+                    (it.request.path.extra.any { e -> isYearValue(e.value) } ||
+                        it.request.base.contains("cinemeta", ignoreCase = true))
+            }
+            if (target != null) {
+                autoSwitched = true
+                onSelectRequest(target.request)
+            }
         }
     }
     val yearOptions = yearExtra?.options

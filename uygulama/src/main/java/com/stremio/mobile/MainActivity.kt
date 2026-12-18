@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
             com.stremio.mobile.presentation.screens.PipState.active = info.isInPictureInPictureMode
         }
         requestNotificationPermission()
-        viewModel.acceptIntent(intent)
+        handleIntent(intent)
 
         setContent {
             StremioMobileApp(viewModel = viewModel)
@@ -63,7 +63,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIntent(intent)
+    }
+
+    /**
+     * Gelen baglantiyi VM'e verir. stremio:// eklenti baglantisi bir kez islensin diye
+     * islendikten sonra intent'ten silinir (ekran yeniden olusunca tekrar acilmasin).
+     */
+    private fun handleIntent(intent: Intent?) {
         viewModel.acceptIntent(intent)
+        if (intent?.data?.scheme.equals("stremio", ignoreCase = true)) {
+            intent?.data = null
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")

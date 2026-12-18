@@ -53,6 +53,8 @@ class EnrichmentRepository(context: Context) {
     @Volatile private var addonsKnown = false
 
     @Volatile private var mdblistBlockedUntilMs: Long = -1L
+    /** Engelin (429) hangi anahtar icin oldugu; anahtar degisince engel sifirlanir. */
+    @Volatile private var mdblistBlockKey: String? = null
 
     private data class CacheEntry(val savedAt: Long, val json: String)
     private data class HttpResult(val code: Int, val body: String?)
@@ -185,6 +187,12 @@ class EnrichmentRepository(context: Context) {
             return@withContext runCatching { parseRatingsCache(JSONArray(cached)) }.getOrDefault(emptyList())
         }
         val now = System.currentTimeMillis()
+        if (mdblistBlockKey != null && mdblistBlockKey != apiKey) {
+            // Yeni anahtar: eski "gunluk limit doldu" engeli gecersiz (ApiKeysStore kaydi da siler).
+            mdblistBlockedUntilMs = -1L
+            runCatching { ApiKeysStore.mdblistBlockedUntil = 0L }
+        }
+        mdblistBlockKey = apiKey
         if (mdblistBlockedUntilMs < 0) mdblistBlockedUntilMs = runCatching { ApiKeysStore.mdblistBlockedUntil }.getOrDefault(0L)
         if (now < mdblistBlockedUntilMs) return@withContext emptyList()
 
@@ -572,8 +580,14 @@ class EnrichmentRepository(context: Context) {
         }.onFailure { Timber.w(it, "Onbellege yazilamadi") }
     }
 
-    private fun fileNameFor(key: String): String =
-        key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120) + ".json"
+    private fun fileNameFor(key: String): String {
+        val prefix = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)
+        val hash = java.security.MessageDigest.getInstance("SHA-1")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+        return prefix + "_" + hash + ".json"
+    }
 
     private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): HttpResult {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {

@@ -401,7 +401,10 @@ fun DetailScreen(
                         if (castPeople.isEmpty()) {
                             items(4) { CastPlaceholder() }
                         } else {
-                            items(castPeople, key = { it.name + "|" + (it.character ?: "") }) { person ->
+                            items(
+                                castPeople.distinctBy { it.name + "|" + (it.character ?: "") },
+                                key = { it.name + "|" + (it.character ?: "") },
+                            ) { person ->
                                 CastMember(person = person, onClick = { onOpenPerson(person) })
                             }
                         }

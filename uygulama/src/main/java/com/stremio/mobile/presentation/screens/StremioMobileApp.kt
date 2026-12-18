@@ -745,6 +745,14 @@ private fun BoardScreen(
     var libraryTab by rememberSaveable { mutableStateOf(com.stremio.mobile.presentation.components.LIBRARY_TAB_LIBRARY) }
     var addToListItem by remember { mutableStateOf<CatalogItem?>(null) }
     var finishedType by rememberSaveable { mutableStateOf("movie") }
+    // Izlenenler sekmesi her acilista tazelenir (VM tekrar/60 sn korumasi var; eski liste gorunur kalir).
+    LaunchedEffect(libraryTab, state.selectedSection) {
+        if (state.selectedSection == MainSection.Library &&
+            libraryTab == com.stremio.mobile.presentation.components.LIBRARY_TAB_FINISHED
+        ) {
+            onLoadWatchedLibrary()
+        }
+    }
     var showCreateList by remember { mutableStateOf(false) }
     val userLists by com.stremio.mobile.data.UserListsStore.lists.collectAsStateWithLifecycle()
     addToListItem?.let { target ->
@@ -1006,9 +1014,6 @@ private fun BoardScreen(
                     val selectedList = userLists.firstOrNull { it.id == libraryTab }
                     if (libraryTab == com.stremio.mobile.presentation.components.LIBRARY_TAB_FINISHED) {
                         item {
-                            LaunchedEffect(Unit) {
-                                if (state.watchedLibrary.isEmpty()) onLoadWatchedLibrary()
-                            }
                             FinishedTypeChips(
                                 selected = finishedType,
                                 movieCount = state.watchedLibrary["movie"]?.size ?: 0,
