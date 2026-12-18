@@ -6,7 +6,11 @@ import com.stremio.mobile.data.model.CatalogItem
 import com.stremio.mobile.data.model.ExternalRating
 import com.stremio.mobile.data.model.Person
 import com.stremio.mobile.data.model.PersonWorks
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -53,6 +57,18 @@ class EnrichmentRepository(context: Context) {
     @Volatile private var addonsKnown = false
 
     @Volatile private var mdblistBlockedUntilMs: Long = -1L
+
+    /**
+     * Kaynaklar paralel sorgulanir; HttpURLConnection iptal edilemedigi icin istekler bu
+     * ayri kapsamda calisir: en iyi sonuc gelince beklemeden donulur, gerisi arkada biter.
+     */
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun <T> Deferred<T>.awaitUntil(deadline: Long): T? {
+        if (isCompleted) return runCatching { await() }.getOrNull()
+        val left = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+        return withTimeoutOrNull(left) { runCatching { await() }.getOrNull() }
+    }
     /** Engelin (429) hangi anahtar icin oldugu; anahtar degisince engel sifirlanir. */
     @Volatile private var mdblistBlockKey: String? = null
 
@@ -82,11 +98,11 @@ class EnrichmentRepository(context: Context) {
     fun hasInstalledTmdbAddon(): Boolean =
         installedTmdbBase != null || (!addonsKnown && runCatching { ApiKeysStore.tmdbAddonBase }.getOrNull() != null)
 
-    /** TMDB eklentisinin temel adresi; kurulu degilse herkese acik varsayilan kurulum. */
-    fun tmdbAddonBase(): String {
+    /** Kurulu TMDB eklentisinin temel adresi; kurulu degilse null (varsayilan sunucu kullanilmaz). */
+    fun tmdbAddonBase(): String? {
         installedTmdbBase?.let { return it }
-        if (!addonsKnown) runCatching { ApiKeysStore.tmdbAddonBase }.getOrNull()?.let { return it }
-        return DEFAULT_TMDB_ADDON_BASE
+        if (!addonsKnown) return runCatching { ApiKeysStore.tmdbAddonBase }.getOrNull()
+        return null
     }
 
     private fun baseOf(transportUrl: String): String =
@@ -98,27 +114,90 @@ class EnrichmentRepository(context: Context) {
 
     /**
      * Fotografli oyuncu listesi + yonetmen / senarist (role = "cast" / "director" / "writer").
-     * TMDB eklentisinin meta cevabindan (app_extras.cast, director, writer). Hata olursa bos.
+     * Kaynaklar paralel: Wikidata (anahtarsiz, fotograf + daha uzun kadro) ve kuruluysa TMDB
+     * eklentisi. [knownNames] (Cinemeta sirasi) once gelir. Hicbir kaynak cevap vermezse bos.
      */
-    suspend fun cast(type: String, imdbId: String): List<Person> = withContext(Dispatchers.IO) {
+    suspend fun cast(type: String, imdbId: String, knownNames: List<String> = emptyList()): List<Person> = withContext(Dispatchers.IO) {
         if (!imdbId.startsWith("tt") && !imdbId.startsWith("tmdb:")) return@withContext emptyList()
-        val key = "cast_${type}_$imdbId"
+        val key = "cast2_${type}_$imdbId"
         getCached(key, CAST_TTL_MS)?.let { cached ->
             return@withContext runCatching { parsePeople(JSONArray(cached)) }.getOrDefault(emptyList())
         }
-        val people = runCatching {
-            val url = "${tmdbAddonBase()}/meta/$type/${encPath(imdbId)}.json"
-            val res = httpGet(url)
-            if (res.code !in 200..299 || res.body == null) return@runCatching null
-            val meta = JSONObject(res.body).optJSONObject("meta") ?: return@runCatching null
-            parseAddonCredits(meta)
-        }.onFailure { Timber.w(it, "Oyuncu listesi alinamadi") }.getOrNull()
-            ?: return@withContext emptyList()
-        if (people.isNotEmpty()) {
-            putCached(key, peopleToJson(people).toString())
-            rememberCastInternal(imdbId, people)
+        val deadline = System.currentTimeMillis() + SOURCE_WAIT_MS
+        val addonBase = tmdbAddonBase()
+        val addonD = addonBase?.let { base ->
+            ioScope.async {
+                runCatching { fetchAddonCredits(base, type, imdbId) }
+                    .onFailure { Timber.w(it, "Eklentiden oyuncu listesi alinamadi") }.getOrNull()
+            }
         }
+        val wikiD = if (imdbId.startsWith("tt")) {
+            ioScope.async {
+                runCatching { wikidataCast(imdbId) }
+                    .onFailure { Timber.w(it, "Wikidata oyuncu listesi alinamadi") }.getOrNull()
+            }
+        } else null
+        val addon = addonD?.awaitUntil(deadline)
+        val wiki = wikiD?.awaitUntil(deadline)
+        if (addon == null && wiki == null) return@withContext emptyList()
+        val people = mergeCast(knownNames, addon.orEmpty(), wiki.orEmpty())
+        putCached(key, peopleToJson(people).toString())
+        if (people.isNotEmpty()) rememberCastInternal(imdbId, people)
         people
+    }
+
+    private fun fetchAddonCredits(base: String, type: String, imdbId: String): List<Person>? {
+        val res = httpGet("$base/meta/$type/${encPath(imdbId)}.json")
+        if (res.code !in 200..299 || res.body == null) return null
+        val meta = JSONObject(res.body).optJSONObject("meta") ?: return null
+        return parseAddonCredits(meta)
+    }
+
+    /** Eklenti (karakter adlari, sira) > Cinemeta isimleri > Wikidata; fotograflar ortak. */
+    private fun mergeCast(knownNames: List<String>, addon: List<Person>, wiki: List<Person>): List<Person> {
+        fun k(name: String) = name.trim().lowercase(Locale.ROOT)
+        val photoByName = HashMap<String, String>()
+        (addon + wiki).forEach { p -> if (p.photo != null && k(p.name) !in photoByName) photoByName[k(p.name)] = p.photo }
+
+        val addonCast = addon.filter { it.role == ROLE_CAST }
+        val wikiCast = wiki.filter { it.role == ROLE_CAST }
+        val cast = LinkedHashMap<String, Person>()
+        if (addonCast.isNotEmpty()) {
+            addonCast.forEach { p -> cast.getOrPut(k(p.name)) { p.copy(photo = p.photo ?: photoByName[k(p.name)]) } }
+        } else {
+            knownNames.forEach { n ->
+                if (n.isNotBlank()) cast.getOrPut(k(n)) { Person(name = n.trim(), photo = photoByName[k(n)], role = ROLE_CAST) }
+            }
+            wikiCast.forEach { p -> if (cast.size < CAST_MAX) cast.getOrPut(k(p.name)) { p } }
+        }
+        val directors = LinkedHashMap<String, Person>()
+        (addon + wiki).filter { it.role == ROLE_DIRECTOR }.forEach { p ->
+            directors.getOrPut(k(p.name)) { p.copy(photo = p.photo ?: photoByName[k(p.name)]) }
+        }
+        val writers = addon.filter { it.role == ROLE_WRITER }.distinctBy { k(it.name) }
+        return cast.values.take(if (addonCast.isNotEmpty()) 25 else CAST_MAX) + directors.values.take(4) + writers.take(4)
+    }
+
+    /** Wikidata: yapimin oyunculari (P161) ve yonetmenleri (P57), fotograflariyla. */
+    private fun wikidataCast(imdbId: String): List<Person>? {
+        val q = "SELECT ?p ?nm ?img ?r ?n WHERE{?x wdt:P345 \"${sparqlEscape(imdbId)}\"." +
+            "{?x wdt:P161 ?p.BIND(1 AS ?r)}UNION{?x wdt:P57 ?p.BIND(2 AS ?r)}" +
+            "?p wikibase:sitelinks ?n.OPTIONAL{?p wdt:P18 ?img}" +
+            "SERVICE wikibase:label{bd:serviceParam wikibase:language \"en,tr\".?p rdfs:label ?nm}}"
+        val rows = sparql(q) ?: return null
+        data class Acc(val qid: String, val name: String, var photo: String?, val role: String, val links: Int)
+        val byPerson = LinkedHashMap<String, Acc>()
+        rows.forEach { r ->
+            val qid = r["p"] ?: return@forEach
+            val name = r["nm"]?.takeIf { it.isNotBlank() && !QID_REGEX.matches(it) } ?: return@forEach
+            val role = if (r["r"] == "2") ROLE_DIRECTOR else ROLE_CAST
+            val key = "$role|$qid"
+            val acc = byPerson.getOrPut(key) { Acc(qid, name, null, role, r["n"]?.toIntOrNull() ?: 0) }
+            if (acc.photo == null) acc.photo = commonsThumb(r["img"], 200)
+        }
+        return byPerson.values
+            .sortedByDescending { it.links }
+            .map { Person(name = it.name, photo = it.photo, role = it.role) }
     }
 
     private fun parseAddonCredits(meta: JSONObject): List<Person> {
@@ -279,29 +358,174 @@ class EnrichmentRepository(context: Context) {
     fun hasTmdbKey(): Boolean = ApiKeysStore.tmdbToken.isNotBlank()
 
     /**
-     * Bir oyuncunun / yonetmenin filmleri ve dizileri. TMDB anahtari varsa tam filmografi
-     * (Turkce), yoksa TMDB eklentisinin aramasi, o da olmazsa Cinemeta aramasi (isFuzzy).
-     * Hicbiri olmazsa bos [PersonWorks].
+     * Bir oyuncunun / yonetmenin filmleri ve dizileri. Kaynaklar paralel sorgulanir (en fazla
+     * ~8 sn): TMDB anahtari varsa TMDB (en eksiksiz), yoksa Wikidata (anahtarsiz), o da
+     * olmazsa kuruluysa TMDB eklentisinin aramasi. [sourceImdbId]: kisinin acildigi yapim
+     * (ayni isimli kisileri ayirmak icin). Hicbiri olmazsa bos [PersonWorks].
      */
-    suspend fun personWorks(name: String, tmdbId: Int?): PersonWorks = withContext(Dispatchers.IO) {
+    suspend fun personWorks(name: String, tmdbId: Int?, sourceImdbId: String? = null): PersonWorks = withContext(Dispatchers.IO) {
         val cleanName = name.trim()
         if (cleanName.isEmpty() && tmdbId == null) return@withContext PersonWorks()
         val withKey = hasTmdbKey()
-        val key = "person_" + (if (withKey) "k_" else "n_") + (tmdbId?.toString() ?: cleanName.lowercase(Locale.ROOT))
+        val source = sourceImdbId?.takeIf { it.startsWith("tt") }
+        val key = "person2_" + (if (withKey) "k_" else "n_") +
+            (tmdbId?.toString() ?: cleanName.lowercase(Locale.ROOT)) + "_" + (source ?: "-")
         getCached(key, PERSON_TTL_MS)?.let { cached ->
             runCatching { personWorksFromJson(JSONObject(cached)) }.getOrNull()?.let { return@withContext it }
         }
-        val works = (if (withKey) runCatching { personWorksTmdb(cleanName, tmdbId) }
-            .onFailure { Timber.w(it, "TMDB filmografi alinamadi") }.getOrNull() else null)
-            ?.takeIf { it.movies.isNotEmpty() || it.series.isNotEmpty() }
-            ?: runCatching { personWorksAddon(cleanName) }.getOrNull()
-                ?.takeIf { it.movies.isNotEmpty() || it.series.isNotEmpty() }
-            ?: runCatching { personWorksCinemeta(cleanName) }.getOrNull()
-            ?: PersonWorks()
+        val deadline = System.currentTimeMillis() + PERSON_WAIT_MS
+        val tmdbD = if (withKey) {
+            ioScope.async {
+                runCatching { personWorksTmdb(cleanName, tmdbId) }
+                    .onFailure { Timber.w(it, "TMDB filmografi alinamadi") }.getOrNull()?.nonEmptyOrNull()
+            }
+        } else null
+        val wikiD = if (cleanName.isNotEmpty()) {
+            ioScope.async {
+                runCatching { personWorksWikidata(cleanName, source) }
+                    .onFailure { Timber.w(it, "Wikidata filmografi alinamadi") }.getOrNull()?.nonEmptyOrNull()
+            }
+        } else null
+        val addonBase = tmdbAddonBase()
+        val addonD = if (addonBase != null && cleanName.isNotEmpty()) {
+            ioScope.async { runCatching { personWorksAddon(addonBase, cleanName) }.getOrNull()?.nonEmptyOrNull() }
+        } else null
+
+        val tmdb = tmdbD?.awaitUntil(deadline)
+        val wiki = if (tmdb == null) wikiD?.awaitUntil(deadline) else null
+        val best = tmdb ?: wiki ?: addonD?.awaitUntil(deadline)
+        val works = best?.let { withPosterFallback(it) } ?: PersonWorks()
         if (works.movies.isNotEmpty() || works.series.isNotEmpty()) {
             putCached(key, personWorksToJson(works).toString())
         }
         works
+    }
+
+    private fun PersonWorks.nonEmptyOrNull(): PersonWorks? = takeIf { movies.isNotEmpty() || series.isNotEmpty() }
+
+    /** Afisi olmayan tt kimlikli yapimlara Stremio'nun standart afis sunucusu (metahub). */
+    private fun withPosterFallback(w: PersonWorks): PersonWorks {
+        fun fix(c: CatalogItem): CatalogItem {
+            if (!c.id.startsWith("tt")) return c
+            return c.copy(
+                poster = c.poster ?: "$METAHUB/poster/medium/${c.id}/img",
+                background = c.background ?: "$METAHUB/background/medium/${c.id}/img",
+            )
+        }
+        return w.copy(movies = w.movies.map { fix(it) }, series = w.series.map { fix(it) })
+    }
+
+    /**
+     * Wikidata filmografisi. Kisi once kaynak yapimin kadrosundan (isimle) bulunur; olmazsa
+     * isim + meslek (oyuncu / yonetmen / senarist) ile, en cok yapimi olan secilir.
+     */
+    private fun personWorksWikidata(name: String, sourceImdbId: String?): PersonWorks? {
+        val names = linkedSetOf(name, titleCase(name))
+        val lit = names.joinToString(" ") { "\"${sparqlEscape(it)}\"@en \"${sparqlEscape(it)}\"@tr" }
+        var rows: List<Map<String, String>>? = null
+        if (sourceImdbId != null) {
+            val sub = "{SELECT ?p WHERE{?x wdt:P345 \"${sparqlEscape(sourceImdbId)}\";wdt:P161|wdt:P57|wdt:P58 ?p." +
+                "?p rdfs:label|skos:altLabel ?nm.VALUES ?nm{$lit}}LIMIT 1}"
+            rows = sparql(wikidataWorksQuery(sub))
+        }
+        if (rows.isNullOrEmpty()) {
+            val sub = "{SELECT ?p (COUNT(DISTINCT ?w0) AS ?c) WHERE{?p rdfs:label|skos:altLabel ?nm.VALUES ?nm{$lit}" +
+                "?p wdt:P106 ?o.VALUES ?o{wd:Q33999 wd:Q10800557 wd:Q10798782 wd:Q2405480 wd:Q2259451 wd:Q2526255 wd:Q3455803 wd:Q28389}" +
+                "?w0 wdt:P161|wdt:P57|wdt:P58 ?p}GROUP BY ?p ORDER BY DESC(?c) LIMIT 1}"
+            rows = sparql(wikidataWorksQuery(sub))
+        }
+        val result = rows ?: return null
+        if (result.isEmpty()) return null
+
+        data class Work(val id: String, var label: String?, val series: Boolean, var year: Int?, val links: Int, val roles: MutableSet<String>)
+        val works = LinkedHashMap<String, Work>()
+        var photo: String? = null
+        var bio: String? = null
+        result.forEach { r ->
+            if (photo == null) photo = commonsThumb(r["img"], 400)
+            if (bio == null) bio = r["desc"]?.takeIf { it.isNotBlank() }
+            val id = r["id"]?.takeIf { it.startsWith("tt") } ?: return@forEach
+            val w = works.getOrPut(id) {
+                Work(id, null, r["s"] == "true", null, r["n"]?.toIntOrNull() ?: 0, HashSet())
+            }
+            val label = r["l"]?.takeIf { it.isNotBlank() && !QID_REGEX.matches(it) }
+            if (w.label == null && label != null) w.label = label
+            r["d"]?.take(4)?.toIntOrNull()?.let { y -> if (w.year == null || y < w.year!!) w.year = y }
+            when (r["r"]) {
+                "2" -> w.roles += ROLE_DIRECTOR
+                "3" -> w.roles += ROLE_WRITER
+                else -> w.roles += ROLE_CAST
+            }
+        }
+        val sorted = works.values.filter { it.label != null }.sortedByDescending { it.links }
+        fun item(w: Work) = CatalogItem(
+            id = w.id,
+            type = if (w.series) "series" else "movie",
+            name = w.label ?: "",
+            poster = null,
+            background = null,
+            releaseInfo = w.year?.toString(),
+            imdbRating = null,
+        )
+        val directed = sorted.count { ROLE_DIRECTOR in it.roles }
+        val acted = sorted.count { ROLE_CAST in it.roles }
+        return PersonWorks(
+            photo = photo,
+            bio = bio,
+            movies = sorted.filter { !it.series }.take(150).map { item(it) },
+            series = sorted.filter { it.series }.take(80).map { item(it) },
+            isFuzzy = false,
+            knownFor = if (directed > acted) "Directing" else "Acting",
+        )
+    }
+
+    private fun wikidataWorksQuery(personSubquery: String): String =
+        "SELECT ?img ?desc ?id ?l ?s ?r ?d ?n WHERE{$personSubquery" +
+            "OPTIONAL{?p wdt:P18 ?img}" +
+            "OPTIONAL{?p schema:description ?desc.FILTER(lang(?desc)=\"tr\")}" +
+            "{?w wdt:P161 ?p.BIND(1 AS ?r)}UNION{?w wdt:P57 ?p.BIND(2 AS ?r)}UNION{?w wdt:P58 ?p.BIND(3 AS ?r)}" +
+            "?w wdt:P345 ?id;wikibase:sitelinks ?n." +
+            "FILTER(STRSTARTS(?id,\"tt\"))" +
+            "FILTER NOT EXISTS{?w wdt:P31 ?b.VALUES ?b{wd:Q21191270 wd:Q3464665 wd:Q1983062}}" +
+            "BIND(EXISTS{?w wdt:P31 ?k.VALUES ?k{wd:Q5398426 wd:Q1259759 wd:Q526877 wd:Q63952888 wd:Q117467246}}AS ?s)" +
+            "OPTIONAL{?w wdt:P577 ?d}" +
+            "SERVICE wikibase:label{bd:serviceParam wikibase:language \"tr,en\".?w rdfs:label ?l}}"
+
+    /** Wikidata SPARQL sorgusu; satirlar degisken -> deger. Hata olursa null. */
+    private fun sparql(query: String): List<Map<String, String>>? {
+        val url = "https://query.wikidata.org/sparql?format=json&query=" + enc(query)
+        val res = httpGet(
+            url,
+            mapOf("User-Agent" to WIKIDATA_UA, "Accept" to "application/sparql-results+json"),
+            readTimeoutMs = PERSON_WAIT_MS.toInt(),
+        )
+        if (res.code !in 200..299 || res.body == null) return null
+        val bindings = JSONObject(res.body).optJSONObject("results")?.optJSONArray("bindings") ?: return null
+        return (0 until bindings.length()).mapNotNull { i ->
+            val b = bindings.optJSONObject(i) ?: return@mapNotNull null
+            val row = HashMap<String, String>()
+            val keys = b.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                b.optJSONObject(k)?.optString("value")?.let { row[k] = it }
+            }
+            row
+        }
+    }
+
+    private fun sparqlEscape(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ")
+
+    private fun titleCase(value: String): String =
+        value.trim().split(Regex("\\s+")).joinToString(" ") { w ->
+            w.replaceFirstChar { c -> if (c.isLowerCase()) c.titlecase(Locale.ROOT) else c.toString() }
+        }
+
+    /** Commons P18 degeri (Special:FilePath adresi) -> kucuk resim adresi. */
+    private fun commonsThumb(raw: String?, width: Int): String? {
+        val v = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val https = if (v.startsWith("http://")) "https://" + v.removePrefix("http://") else v
+        return if (https.contains("?")) https else "$https?width=$width"
     }
 
     private suspend fun personWorksTmdb(name: String, knownId: Int?): PersonWorks? {
@@ -401,23 +625,13 @@ class EnrichmentRepository(context: Context) {
         return imdb
     }
 
-    private fun personWorksAddon(name: String): PersonWorks? {
+    private fun personWorksAddon(base: String, name: String): PersonWorks? {
         if (name.isEmpty()) return null
-        val base = tmdbAddonBase()
         val q = encPath(name)
         val movies = fetchMetas("$base/catalog/movie/$TMDB_SEARCH_CATALOG/search=$q.json", "movie", allowTmdbIds = hasInstalledTmdbAddon())
         val series = fetchMetas("$base/catalog/series/$TMDB_SEARCH_CATALOG/search=$q.json", "series", allowTmdbIds = hasInstalledTmdbAddon())
         if (movies.isEmpty() && series.isEmpty()) return null
         return PersonWorks(movies = movies, series = series, isFuzzy = false)
-    }
-
-    private fun personWorksCinemeta(name: String): PersonWorks? {
-        if (name.isEmpty()) return null
-        val q = encPath(name)
-        val movies = fetchMetas("$CINEMETA/catalog/movie/top/search=$q.json", "movie", allowTmdbIds = false)
-        val series = fetchMetas("$CINEMETA/catalog/series/top/search=$q.json", "series", allowTmdbIds = false)
-        if (movies.isEmpty() && series.isEmpty()) return null
-        return PersonWorks(movies = movies, series = series, isFuzzy = true)
     }
 
     /** Stremio katalog cevabindaki metas[] -> CatalogItem. Hata olursa bos. */
@@ -589,11 +803,11 @@ class EnrichmentRepository(context: Context) {
         return prefix + "_" + hash + ".json"
     }
 
-    private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): HttpResult {
+    private fun httpGet(url: String, headers: Map<String, String> = emptyMap(), readTimeoutMs: Int = TIMEOUT_MS): HttpResult {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
+            readTimeout = readTimeoutMs
             setRequestProperty("Accept", "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
@@ -726,9 +940,13 @@ class EnrichmentRepository(context: Context) {
         const val ROLE_DIRECTOR = "director"
         const val ROLE_WRITER = "writer"
 
-        const val DEFAULT_TMDB_ADDON_BASE = "https://94c8cb9f702d-tmdb-addon.baby-beamup.club"
         const val TMDB_SEARCH_CATALOG = "tmdb.search"
-        private const val CINEMETA = "https://v3-cinemeta.strem.io"
+        private const val METAHUB = "https://images.metahub.space"
+        private const val WIKIDATA_UA = "FilmFlow/1.0 (personal Android app)"
+        private val QID_REGEX = Regex("^Q\\d+$")
+        private const val SOURCE_WAIT_MS = 8_000L
+        private const val PERSON_WAIT_MS = 8_000L
+        private const val CAST_MAX = 15
         private const val TMDB_IMG = "https://image.tmdb.org/t/p"
 
         private const val TIMEOUT_MS = 6_000

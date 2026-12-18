@@ -2788,7 +2788,7 @@ class MainViewModel(
 
         enrichJob = viewModelScope.launch {
             val castJob = launch {
-                val people = runCatching { enrichment.cast(type, id) }.getOrDefault(emptyList())
+                val people = runCatching { enrichment.cast(type, id, castNames) }.getOrDefault(emptyList())
                 if (people.isEmpty()) {
                     runCatching { enrichment.rememberCast(id, fallbackPeople) }
                     return@launch
@@ -2825,17 +2825,25 @@ class MainViewModel(
     // region Kisi sayfasi --------------------------------------------------------------------
 
     fun openPerson(person: Person) {
-        openPerson(name = person.name, role = person.role, photo = person.photo, tmdbId = person.tmdbId)
+        // Detay sayfasindan aciliyorsa o yapim ayni isimli kisileri ayirmak icin kullanilir.
+        val source = selectedDetails.value?.item?.id?.takeIf { it.startsWith("tt") }
+        openPerson(name = person.name, role = person.role, photo = person.photo, tmdbId = person.tmdbId, sourceImdbId = source)
     }
 
     /** Oyuncu / yonetmen sayfasini acar ve filmlerini / dizilerini yukler. */
-    fun openPerson(name: String, role: String = EnrichmentRepository.ROLE_CAST, photo: String? = null, tmdbId: Int? = null) {
+    fun openPerson(
+        name: String,
+        role: String = EnrichmentRepository.ROLE_CAST,
+        photo: String? = null,
+        tmdbId: Int? = null,
+        sourceImdbId: String? = null,
+    ) {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         personJob?.cancel()
         selectedPerson.value = PersonUiState(name = cleanName, role = role, photo = photo, isLoading = true)
         personJob = viewModelScope.launch {
-            val works = runCatching { enrichment.personWorks(cleanName, tmdbId) }.getOrNull()
+            val works = runCatching { enrichment.personWorks(cleanName, tmdbId, sourceImdbId) }.getOrNull()
             val current = selectedPerson.value
             if (current == null || current.name != cleanName) return@launch
             if (works == null || (works.movies.isEmpty() && works.series.isEmpty())) {
@@ -2851,7 +2859,7 @@ class MainViewModel(
             fun mark(list: List<CatalogItem>) = list.map { if (it.id in watchedIds) it.copy(watched = true) else it }
             selectedPerson.value = current.copy(
                 isLoading = false,
-                photo = current.photo ?: works.photo,
+                photo = works.photo ?: current.photo,
                 works = works.copy(movies = mark(works.movies), series = mark(works.series)),
                 error = null,
             )
