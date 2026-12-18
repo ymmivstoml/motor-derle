@@ -188,7 +188,7 @@ private fun IntroScreen(
             ) {
                 StremioMark(modifier = Modifier.size(58.dp))
                 Text(
-                    text = "filmflow",
+                    text = "FilmFlow",
                     color = Color.White,
                     fontSize = 38.sp,
                     fontWeight = FontWeight.ExtraBold,
