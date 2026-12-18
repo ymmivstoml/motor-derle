@@ -439,7 +439,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = update.info.releaseNotes.ifBlank { "Kadraj'ın yeni bir sürümü hazır." },
+                                    text = update.info.releaseNotes.ifBlank { "FilmFlow'un yeni bir sürümü hazır." },
                                     color = MutedText,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
@@ -631,7 +631,7 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                                     lineHeight = 16.sp
                                 )
                                 Text(
-                                    text = "Kadraj ayrı analiz bildirimi:\nNote that the official Stremio backend services, addons, or streaming server core run independently and may collect separate telemetry from this app.",
+                                    text = "FilmFlow ayrı analiz bildirimi:\nNote that the official Stremio backend services, addons, or streaming server core run independently and may collect separate telemetry from this app.",
                                     color = MutedText,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
