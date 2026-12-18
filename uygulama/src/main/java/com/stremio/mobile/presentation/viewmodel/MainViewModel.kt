@@ -118,6 +118,11 @@ class MainViewModel(
     private val discoverCatalogWithFilters = MutableStateFlow<com.stremio.core.models.CatalogWithFilters?>(null)
     private val libraryWithFilters = MutableStateFlow<com.stremio.core.models.LibraryWithFilters?>(null)
     private val isDiscoverSeeAll = MutableStateFlow(false)
+    /** Detaydaki ture dokununca: kesfet ilgili turun katalogu gelince o ture gecsin (tur, tur adi). */
+    @Volatile private var pendingDiscoverGenre: Pair<String, String>? = null
+    private val _installedAddonUrls = MutableStateFlow<Set<String>>(emptySet())
+    /** Kurulu eklentilerin transport adresleri (Onerilen eklentiler "Kurulu" isareti icin). */
+    val installedAddonUrls: StateFlow<Set<String>> = _installedAddonUrls
     private val profileSettings = MutableStateFlow<com.stremio.core.types.profile.Profile.Settings?>(null)
     private val serverSettings = MutableStateFlow<com.stremio.core.models.StreamingServer.Settings?>(null)
     private val isAutoStartOnBoot = MutableStateFlow(authRepository.isAutoStartOnBoot())
@@ -984,6 +989,7 @@ class MainViewModel(
         viewModelScope.launch {
             catalogRepository.getDiscoverFlow().collect { discover ->
                 discoverCatalogWithFilters.value = discover
+                pendingDiscoverGenre?.let { pending -> resolvePendingGenre(discover, pending) }
                 var req = discoverCatalogRequest.value
                 if (req == null) {
                     val movieType = discover.selectable.types.find { it.type.lowercase() == "movie" }
@@ -2384,6 +2390,14 @@ class MainViewModel(
 
     fun acceptIntent(intent: Intent?) {
         latestIntentUri.value = intent?.dataString
+        // Eklenti ayar sayfalarindaki "Install" dugmesi stremio://.../manifest.json acar:
+        // https adresine cevirip eklenti penceresini goster (kullanici "Kur"a basar).
+        val data = intent?.dataString
+        if (data != null && data.startsWith("stremio://", ignoreCase = true) &&
+            data.substringBefore('?').endsWith("manifest.json", ignoreCase = true)
+        ) {
+            installAddonByUrl("https://" + data.substring("stremio://".length))
+        }
     }
 
     fun startServer() {
@@ -3067,6 +3081,7 @@ class MainViewModel(
                 val allInstalled = !state.isBrowsingRemote && !state.isLoading && state.error == null &&
                     raw.selected?.request?.path?.type.isNullOrEmpty()
                 if (allInstalled) {
+                    _installedAddonUrls.value = state.items.map { it.transportUrl }.toSet()
                     runCatching { enrichment.updateInstalledAddons(state.items.map { it.descriptor }) }
                 }
             }
@@ -3221,6 +3236,76 @@ class MainViewModel(
             } catch (e: Exception) {
                 Timber.e(e, "Failed to load library request")
             }
+        }
+    }
+
+    private fun genreOptionFor(
+        discover: com.stremio.core.models.CatalogWithFilters,
+        type: String,
+        genre: String,
+    ): com.stremio.core.models.CatalogWithFilters.SelectableExtraOption? {
+        if (!discover.selected?.request?.path?.type.equals(type, ignoreCase = true)) return null
+        return discover.selectable.extra
+            .firstOrNull { it.name.equals("genre", ignoreCase = true) }
+            ?.options
+            ?.firstOrNull { it.value?.equals(genre.trim(), ignoreCase = true) == true }
+    }
+
+    /** Bekleyen tur secimini uygular ya da bir adim daha (tur -> "top" katalog) dener. */
+    private fun resolvePendingGenre(
+        discover: com.stremio.core.models.CatalogWithFilters,
+        pending: Pair<String, String>,
+    ) {
+        val (type, genre) = pending
+        val option = genreOptionFor(discover, type, genre)
+        if (option != null) {
+            pendingDiscoverGenre = null
+            if (!option.selected) selectDiscoverFilter(option.request)
+            return
+        }
+        val selected = discover.selected?.request ?: return
+        if (!selected.path.type.equals(type, ignoreCase = true)) return // tur katalogu daha yuklenmedi
+        val top = discover.selectable.catalogs.firstOrNull {
+            it.request.path.id == "top" && it.request.path.type.equals(type, ignoreCase = true)
+        }
+        if (top != null && selected.path.id != "top") {
+            selectDiscoverFilter(top.request)
+        } else {
+            pendingDiscoverGenre = null // bu turde boyle bir tur yok; katalog oldugu gibi kalsin
+        }
+    }
+
+    /** Detaydaki tur etiketine dokununca: detayi kapat, Kesfet'te o turun yapimlarini goster. */
+    fun openDiscoverGenre(type: String, genre: String) {
+        if (genre.isBlank()) return
+        closeDetails()
+        val itemType = if (type.equals("series", true)) "series" else "movie"
+        selectedSection.value = MainSection.Discover
+        isDiscoverSeeAll.value = false
+        val discover = runCatching { catalogRepository.getDiscover() }.getOrNull()
+        if (discover == null) {
+            pendingDiscoverGenre = itemType to genre
+            return
+        }
+        val direct = genreOptionFor(discover, itemType, genre)
+        if (direct != null) {
+            pendingDiscoverGenre = null
+            discoverCatalogTitle.value = "Discover"
+            selectDiscoverFilter(direct.request)
+            return
+        }
+        pendingDiscoverGenre = itemType to genre
+        val sameType = discover.selected?.request?.path?.type.equals(itemType, ignoreCase = true)
+        val next = if (sameType) {
+            discover.selectable.catalogs.firstOrNull { it.request.path.id == "top" }?.request
+        } else {
+            discover.selectable.types.firstOrNull { it.type.equals(itemType, ignoreCase = true) }?.request
+        }
+        if (next != null) {
+            discoverCatalogTitle.value = "Discover"
+            selectDiscoverFilter(next)
+        } else {
+            pendingDiscoverGenre = null
         }
     }
 

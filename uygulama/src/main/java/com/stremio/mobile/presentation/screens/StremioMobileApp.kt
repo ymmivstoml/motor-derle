@@ -86,6 +86,8 @@ fun StremioMobileApp(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val streamsState by viewModel.streamsState.collectAsStateWithLifecycle()
     val isPlayerOpen by viewModel.isPlayerOpen.collectAsStateWithLifecycle()
+    val installedAddonUrls by viewModel.installedAddonUrls.collectAsStateWithLifecycle()
+    var discoverMode by rememberSaveable { mutableStateOf(DISCOVER_MODE_CATALOGS) }
     val rootGlobalTheme = remember(
         state.globalUiStyle,
         state.glassEffectsMode,
@@ -177,6 +179,13 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                     onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
                     onInstallDownloadedUpdate = viewModel::installDownloadedUpdate,
                     onIgnoreUpdate = viewModel::ignoreUpdate,
+                    discoverMode = discoverMode,
+                    onDiscoverModeChange = { discoverMode = it },
+                    installedAddonUrls = installedAddonUrls,
+                    onLoadWatchedLibrary = viewModel::loadWatchedLibrary,
+                    onLoadFrequentPeople = { viewModel.loadFrequentPeople() },
+                    onSearchPerson = { name -> viewModel.openPerson(name, "cast") },
+                    onOpenPerson = { person -> viewModel.openPerson(person) },
                 )
             } else {
                 AuthFlow(
@@ -215,7 +224,10 @@ fun StremioMobileApp(viewModel: MainViewModel) {
                     onSetWatched = { watched -> viewModel.markMetaWatched(watched) },
                     onRate = { status -> viewModel.rate(status) },
                     onOpenPerson = { person -> viewModel.openPerson(person) },
-                    onGenreClick = {},
+                    onGenreClick = { genre ->
+                        discoverMode = DISCOVER_MODE_CATALOGS
+                        viewModel.openDiscoverGenre(details.item.type, genre)
+                    },
                     onRetry = viewModel::retryDetails,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -720,11 +732,19 @@ private fun BoardScreen(
     onDownloadAndInstallUpdate: (UpdateInfo) -> Unit,
     onInstallDownloadedUpdate: (File) -> Unit,
     onIgnoreUpdate: (String) -> Unit,
+    discoverMode: String,
+    onDiscoverModeChange: (String) -> Unit,
+    installedAddonUrls: Set<String>,
+    onLoadWatchedLibrary: () -> Unit,
+    onLoadFrequentPeople: () -> Unit,
+    onSearchPerson: (String) -> Unit,
+    onOpenPerson: (com.stremio.mobile.data.model.Person) -> Unit,
 ) {
     var settingsSubScreen by rememberSaveable { mutableStateOf(SettingsSubScreen.Main) }
     // Kutuphane sekmesi (Kutuphane / Izlediklerim / kullanici listesi) ve "Ekle" penceresi.
     var libraryTab by rememberSaveable { mutableStateOf(com.stremio.mobile.presentation.components.LIBRARY_TAB_LIBRARY) }
     var addToListItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var finishedType by rememberSaveable { mutableStateOf("movie") }
     var showCreateList by remember { mutableStateOf(false) }
     val userLists by com.stremio.mobile.data.UserListsStore.lists.collectAsStateWithLifecycle()
     addToListItem?.let { target ->
@@ -748,10 +768,13 @@ private fun BoardScreen(
 
     BackHandler(
         enabled = (state.selectedSection == MainSection.Settings && settingsSubScreen != SettingsSubScreen.Main) ||
+                (state.selectedSection == MainSection.Discover && discoverMode != DISCOVER_MODE_CATALOGS) ||
                 (state.selectedSection == MainSection.Discover && state.discoverCatalogRequest != null)
     ) {
         if (state.selectedSection == MainSection.Settings && settingsSubScreen != SettingsSubScreen.Main) {
             settingsSubScreen = SettingsSubScreen.Main
+        } else if (state.selectedSection == MainSection.Discover && discoverMode != DISCOVER_MODE_CATALOGS) {
+            onDiscoverModeChange(DISCOVER_MODE_CATALOGS)
         } else if (state.selectedSection == MainSection.Discover && state.discoverCatalogRequest != null) {
             onCloseDiscoverCatalog()
         }
@@ -890,7 +913,7 @@ private fun BoardScreen(
                                 )
                             }
                             Text(
-                                text = if (state.isDiscoverSeeAll) state.discoverCatalogTitle ?: "Discover" else "Discover",
+                                text = if (state.isDiscoverSeeAll) state.discoverCatalogTitle ?: "Keşfet" else "Keşfet",
                                 color = Color.White,
                                 fontSize = 22.sp,
                                 lineHeight = 27.sp,
@@ -898,6 +921,38 @@ private fun BoardScreen(
                             )
                         }
                     }
+                    item {
+                        DiscoverModeChips(
+                            selected = discoverMode,
+                            onSelect = onDiscoverModeChange,
+                        )
+                    }
+                    when (discoverMode) {
+                        DISCOVER_MODE_GENRES -> item {
+                            DiscoverGenresMode(
+                                discover = state.discoverCatalogWithFilters,
+                                onSelectRequest = onSelectDiscoverFilter,
+                                onShowResults = { onDiscoverModeChange(DISCOVER_MODE_CATALOGS) },
+                            )
+                        }
+                        DISCOVER_MODE_PEOPLE -> item {
+                            DiscoverPeopleMode(
+                                frequentPeople = state.frequentPeople,
+                                onLoadFrequentPeople = onLoadFrequentPeople,
+                                onSearchPerson = onSearchPerson,
+                                onOpenPerson = onOpenPerson,
+                            )
+                        }
+                        DISCOVER_MODE_YEARS -> item {
+                            DiscoverYearsMode(
+                                discover = state.discoverCatalogWithFilters,
+                                onSelectRequest = onSelectDiscoverFilter,
+                                onShowResults = { onDiscoverModeChange(DISCOVER_MODE_CATALOGS) },
+                            )
+                        }
+                        else -> Unit
+                    }
+                    if (discoverMode == DISCOVER_MODE_CATALOGS) {
                     item {
                         DiscoverFiltersRow(
                             discoverCatalogWithFilters = state.discoverCatalogWithFilters,
@@ -936,6 +991,7 @@ private fun BoardScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 MainSection.Library -> {
@@ -948,7 +1004,55 @@ private fun BoardScreen(
                         )
                     }
                     val selectedList = userLists.firstOrNull { it.id == libraryTab }
-                    if (libraryTab == com.stremio.mobile.presentation.components.LIBRARY_TAB_WATCHING) {
+                    if (libraryTab == com.stremio.mobile.presentation.components.LIBRARY_TAB_FINISHED) {
+                        item {
+                            LaunchedEffect(Unit) {
+                                if (state.watchedLibrary.isEmpty()) onLoadWatchedLibrary()
+                            }
+                            FinishedTypeChips(
+                                selected = finishedType,
+                                movieCount = state.watchedLibrary["movie"]?.size ?: 0,
+                                seriesCount = state.watchedLibrary["series"]?.size ?: 0,
+                                onSelect = { finishedType = it },
+                            )
+                        }
+                        val finished = state.watchedLibrary[finishedType].orEmpty()
+                        if (state.isWatchedLibraryLoading && finished.isEmpty()) {
+                            item { LoadingRow() }
+                        } else if (finished.isEmpty()) {
+                            item { EmptyState("Henüz bitirdiğin yapım yok") }
+                        }
+                        finished.chunked(3).forEach { rowItems ->
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    rowItems.forEach { item ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            Box {
+                                                PosterTile(
+                                                    item = item,
+                                                    mode = if (item.type == "series") ShelfMode.Series else ShelfMode.Movie,
+                                                    onClick = { onOpenDetails(item) }
+                                                )
+                                                WatchedCheckBadge(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(6.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    repeat(3 - rowItems.size) {
+                                        Box(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else if (libraryTab == com.stremio.mobile.presentation.components.LIBRARY_TAB_WATCHING) {
                         val watching = state.continueWatching.items
                         if (watching.isEmpty()) {
                             item { EmptyState("Henüz izlemeye başladığın bir şey yok.") }
@@ -1080,6 +1184,15 @@ private fun BoardScreen(
                                     onInstallByUrl = onInstallAddonByUrl,
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
+                            }
+                            if (!state.addons.isBrowsingRemote) {
+                                item {
+                                    RecommendedAddonsSection(
+                                        installedUrls = installedAddonUrls,
+                                        onInstallByUrl = onInstallAddonByUrl,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                             when {
                                 state.addons.isLoading -> item { LoadingRow() }
@@ -1500,5 +1613,35 @@ private fun DiscoverFiltersRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FinishedTypeChips(
+    selected: String,
+    movieCount: Int,
+    seriesCount: Int,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf("movie" to "Filmler ($movieCount)", "series" to "Diziler ($seriesCount)").forEach { (type, label) ->
+            FilterChip(text = label, selected = selected == type, onClick = { onSelect(type) })
+        }
+    }
+}
+
+@Composable
+private fun WatchedCheckBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(AccentSuccess),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = "✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
     }
 }

@@ -63,6 +63,7 @@ import com.stremio.mobile.data.model.CatalogItem
 /** Library sekmeleri: "library", "watching" ya da bir kullanici listesinin kimligi. */
 const val LIBRARY_TAB_LIBRARY = "library"
 const val LIBRARY_TAB_WATCHING = "watching"
+const val LIBRARY_TAB_FINISHED = "finished"
 
 /** "tt123:6:5" -> "6. sezon 5. bölüm" (dizi degilse null). */
 fun watchingEpisodeLabel(item: CatalogItem): String? {
@@ -224,6 +225,7 @@ fun LibraryTabsRow(
     ) {
         item { LibraryTab("Kütüphane", selected == LIBRARY_TAB_LIBRARY) { onSelect(LIBRARY_TAB_LIBRARY) } }
         item { LibraryTab("İzlediklerim", selected == LIBRARY_TAB_WATCHING) { onSelect(LIBRARY_TAB_WATCHING) } }
+        item { LibraryTab("İzlenenler", selected == LIBRARY_TAB_FINISHED) { onSelect(LIBRARY_TAB_FINISHED) } }
         items(lists, key = { it.id }) { list ->
             LibraryTab("${list.name} (${list.items.size})", selected == list.id) { onSelect(list.id) }
         }
