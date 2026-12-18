@@ -188,10 +188,11 @@ private fun IntroScreen(
             ) {
                 StremioMark(modifier = Modifier.size(58.dp))
                 Text(
-                    text = "stremio",
+                    text = "kadraj",
                     color = Color.White,
                     fontSize = 38.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.5).sp,
                 )
             }
             Spacer(modifier = Modifier.height(68.dp))

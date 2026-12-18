@@ -230,7 +230,7 @@ class CatalogRepository(private val core: StremioCore) {
                         poster = item.poster,
                         background = item.background,
                         releaseInfo = item.releaseInfo,
-                        imdbRating = null,
+                        imdbRating = item.links.imdbRating(),
                         inCinema = item.inCinema,
                         watched = item.watched
                     )

@@ -60,6 +60,7 @@ class MainApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         com.stremio.mobile.data.UserListsStore.init(this)
+        com.stremio.mobile.data.ApiKeysStore.init(this)
         Timber.plant(Timber.DebugTree())
         Timber.plant(CrashlyticsTree())
         try {

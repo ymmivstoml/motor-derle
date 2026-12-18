@@ -561,7 +561,7 @@ fun LiquidToggle(
 
     val trackBackdrop = rememberLayerBackdrop()
     val shape = RoundedCornerShape(999.dp)
-    val accentColor = AccentGreen
+    val accentColor = AccentPurple
     val trackColor = Color(0xFF787880).copy(alpha = (tuning.trackAlpha * 1.8f).coerceIn(0.12f, 0.48f))
 
     Box(
@@ -729,7 +729,7 @@ fun LiquidSlider(
         contentAlignment = Alignment.CenterStart
     ) {
         val trackBackdrop = rememberLayerBackdrop()
-        val accentColor = Color(0xFF0088FF)
+        val accentColor = AccentPurple
         val trackColor = Color(0xFF787880).copy(alpha = (tuning.trackAlpha * 1.8f).coerceIn(0.12f, 0.48f))
         SideEffect {
             trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -871,8 +871,8 @@ fun LiquidBottomTabs(
             .fillMaxWidth()
             .height(56.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0x12FFFFFF))
-            .border(0.7.dp, Color(0x1AFFFFFF), RoundedCornerShape(20.dp))
+            .background(GlassTint)
+            .border(0.7.dp, GlassHairline, RoundedCornerShape(20.dp))
             .padding(4.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically

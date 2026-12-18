@@ -29,6 +29,7 @@ import com.stremio.core.types.api.AuthRequest
 import com.stremio.core.types.profile.GDPRConsent
 import com.stremio.core.types.resource.Stream
 import pbandk.decodeFromByteArray
+import stremio.core.types.Rating as CoreRating
 import pbandk.encodeToByteArray
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -273,6 +274,15 @@ class StremioCore(context: Context) {
         dispatchLoad(ActionLoad.Args.LibraryWithFilters(selected), Field.LIBRARY)
     }
 
+    /** Kitaplik listesinin bir sonraki sayfasini yukler (core sayfa basina 100 kayit tutar). */
+    fun loadLibraryNextPage() {
+        val args = com.stremio.core.runtime.msg.ActionLibraryWithFilters.Args.LoadNextPage(pbandk.wkt.Empty())
+        dispatch(
+            Action(Action.Type.LibraryWithFilters(com.stremio.core.runtime.msg.ActionLibraryWithFilters(args))),
+            Field.LIBRARY,
+        )
+    }
+
     fun addToLibrary(item: CatalogItem) {
         val preview = com.stremio.core.types.resource.MetaItemPreview(
             id = item.id,
@@ -408,6 +418,63 @@ class StremioCore(context: Context) {
         )
         true
     }.getOrDefault(false)
+
+    /** Yuklu filmi/diziyi tamamen izlendi / izlenmedi yapar (MetaDetails o yapim icin yuklu olmali). */
+    fun markMetaWatched(watched: Boolean): Boolean = runCatching {
+        if (getMetaDetails().metaItem?.content !is LoadableMetaItem.Content.Ready) return@runCatching false
+        dispatchMetaDetails(com.stremio.core.runtime.msg.ActionMetaDetails.Args.MarkAsWatched(watched))
+        true
+    }.getOrDefault(false)
+
+    /** Yuklu dizinin bir sezonunu izlendi / izlenmedi yapar. */
+    fun markSeasonWatched(season: Int, watched: Boolean): Boolean = runCatching {
+        if (getMetaDetails().metaItem?.content !is LoadableMetaItem.Content.Ready) return@runCatching false
+        dispatchMetaDetails(
+            com.stremio.core.runtime.msg.ActionMetaDetails.Args.MarkSeasonAsWatched(
+                com.stremio.core.runtime.msg.ActionMetaDetails.MarkSeasonAsWatchedArgs(
+                    season = season,
+                    watched = watched,
+                ),
+            ),
+        )
+        true
+    }.getOrDefault(false)
+
+    /** Yuklu yapima puan verir (null = puani kaldir). Hesap girisi gerekir. */
+    fun rate(status: com.stremio.mobile.data.model.RatingStatus?): Boolean = runCatching {
+        if (getMetaDetails().metaItem?.content !is LoadableMetaItem.Content.Ready) return@runCatching false
+        val coreStatus: CoreRating? = when (status) {
+            com.stremio.mobile.data.model.RatingStatus.WATCHED -> CoreRating.WATCHED
+            com.stremio.mobile.data.model.RatingStatus.LIKED -> CoreRating.LIKED
+            com.stremio.mobile.data.model.RatingStatus.LOVED -> CoreRating.LOVED
+            null -> null
+        }
+        dispatchMetaDetails(
+            com.stremio.core.runtime.msg.ActionMetaDetails.Args.Rate(
+                com.stremio.core.runtime.msg.ActionMetaDetails.RateArgs(status = coreStatus),
+            ),
+        )
+        true
+    }.getOrDefault(false)
+
+    /** Core'daki kullanici puani (rating_info), yoksa null. */
+    fun ratingStatusOf(details: MetaDetails): com.stremio.mobile.data.model.RatingStatus? = runCatching {
+        val content = details.ratingInfo?.content as? com.stremio.core.models.LoadableRatingInfo.Content.Ready
+            ?: return@runCatching null
+        when (content.value.status) {
+            CoreRating.WATCHED -> com.stremio.mobile.data.model.RatingStatus.WATCHED
+            CoreRating.LIKED -> com.stremio.mobile.data.model.RatingStatus.LIKED
+            CoreRating.LOVED -> com.stremio.mobile.data.model.RatingStatus.LOVED
+            else -> null
+        }
+    }.getOrNull()
+
+    private fun dispatchMetaDetails(args: com.stremio.core.runtime.msg.ActionMetaDetails.Args<*>) {
+        dispatch(
+            Action(Action.Type.MetaDetails(com.stremio.core.runtime.msg.ActionMetaDetails(args))),
+            Field.META_DETAILS,
+        )
+    }
 
     fun extractVideos(details: MetaDetails): List<Video> {
         val content = details.metaItem?.content

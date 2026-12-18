@@ -1,7 +1,9 @@
 package com.stremio.mobile.presentation.state
 
 import com.stremio.mobile.core.theme.AppFont
+import com.stremio.mobile.data.model.CatalogItem
 import com.stremio.mobile.data.model.CatalogShelf
+import com.stremio.mobile.data.model.Person
 import com.stremio.mobile.data.model.LiquidGlassTuning
 import com.stremio.mobile.data.model.LIQUID_GLASS_RECOMMENDED_GLOBAL_ALPHA
 import com.stremio.mobile.data.model.MetaDetails
@@ -65,4 +67,11 @@ data class MainUiState(
     val liquidGlassTuning: LiquidGlassTuning = LiquidGlassTuning(),
     val updateState: UpdateState = UpdateState.Idle,
     val isAutoUpdateEnabled: Boolean = true,
+    /** Acik kisi sayfasi (oyuncu / yonetmen); null = kapali. */
+    val selectedPerson: PersonUiState? = null,
+    /** Kitaplik "Izlenenler": "movie" / "series" -> bitmis yapimlar (loadWatchedLibrary ile dolar). */
+    val watchedLibrary: Map<String, List<CatalogItem>> = emptyMap(),
+    val isWatchedLibraryLoading: Boolean = false,
+    /** "Izlediklerinin kadrosu" (loadFrequentPeople ile dolar): kisi -> kac yapimda gectigi. */
+    val frequentPeople: List<Pair<Person, Int>> = emptyList(),
 )

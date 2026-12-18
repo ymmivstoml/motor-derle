@@ -23,6 +23,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -125,6 +127,8 @@ fun GeneralSettingsScreen(
                 }
             }
         }
+
+        ApiKeysSection()
 
         Text(
             text = "LINKS",
@@ -268,5 +272,84 @@ private fun PrivacyBulletPoint(title: String, description: String) {
             fontSize = 12.sp,
             lineHeight = 16.sp
         )
+    }
+}
+
+
+/** Istege bagli TMDB / MDBList anahtarlari (yazildikca kaydedilir). */
+@Composable
+private fun ApiKeysSection() {
+    var tmdb by remember { mutableStateOf(com.stremio.mobile.data.ApiKeysStore.tmdbToken) }
+    var mdblist by remember { mutableStateOf(com.stremio.mobile.data.ApiKeysStore.mdblistKey) }
+
+    Text(
+        text = "VERİ ANAHTARLARI (İSTEĞE BAĞLI)",
+        color = MutedText,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 4.dp, top = 8.dp)
+    )
+
+    ThemedCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Boş bırakırsan uygulama anahtarsız çalışır. Anahtar girersen oyuncu/yönetmen sayfaları tam filmografi, detay sayfası ek puanlar (Rotten Tomatoes, Metacritic, Letterboxd) gösterir.",
+                color = MutedText,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+            OutlinedTextField(
+                value = tmdb,
+                onValueChange = {
+                    tmdb = it.trim()
+                    com.stremio.mobile.data.ApiKeysStore.tmdbToken = tmdb
+                },
+                label = { Text("TMDB anahtarı") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedLabelColor = Color.White,
+                    unfocusedLabelColor = MutedText,
+                ),
+            )
+            Text(
+                text = "TMDB: themoviedb.org > Ayarlar > API > API Read Access Token",
+                color = MutedText,
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            )
+            OutlinedTextField(
+                value = mdblist,
+                onValueChange = {
+                    mdblist = it.trim()
+                    com.stremio.mobile.data.ApiKeysStore.mdblistKey = mdblist
+                },
+                label = { Text("MDBList anahtarı") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedLabelColor = Color.White,
+                    unfocusedLabelColor = MutedText,
+                ),
+            )
+            Text(
+                text = "MDBList: mdblist.com > Preferences > API Access",
+                color = MutedText,
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            )
+        }
     }
 }

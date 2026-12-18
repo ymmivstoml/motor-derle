@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Kadraj monochrome (themed) icon: same glyph in white. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="512"
-    android:viewportHeight="512">
-    <group
-        android:scaleX="0.45"
-        android:scaleY="0.45"
-        android:translateX="140.8"
-        android:translateY="140.8">
-        <path
-            android:fillColor="#ffffff"
-            android:fillType="evenOdd"
-            android:pathData="M502.65,233.44L278.56,9.35C266.1,-3.12 245.9,-3.12 233.44,9.35L9.35,233.44C-3.12,245.9 -3.12,266.1 9.35,278.56L233.44,502.65C245.9,515.12 266.1,515.12 278.56,502.65L502.65,278.56C515.11,266.1 515.11,245.9 502.65,233.44Z M344.14,250.15L229.32,170.34C223.44,166.26 215.39,170.46 215.39,177.63V337.23C215.39,344.39 223.44,348.6 229.32,344.51L344.14,264.71C349.21,261.19 349.21,253.67 344.14,250.15Z"/>
-    </group>
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M34,44 V38 Q34,34 38,34 H44 M64,34 H70 Q74,34 74,38 V44 M74,64 V70 Q74,74 70,74 H64 M44,74 H38 Q34,74 34,70 V64"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
+    <path
+        android:pathData="M49,45 L63,54 L49,63 Z"
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"/>
 </vector>

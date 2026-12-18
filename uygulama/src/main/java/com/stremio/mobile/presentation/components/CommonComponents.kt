@@ -26,7 +26,7 @@ import com.stremio.mobile.core.theme.ScreenGutter
 @Composable
 fun StremioMark(modifier: Modifier = Modifier) {
     Image(
-        painter = painterResource(id = com.stremio.mobile.R.drawable.ic_stremio_splash_logo),
+        painter = painterResource(id = com.stremio.mobile.R.drawable.ic_kadraj_mark),
         contentDescription = null,
         modifier = modifier,
     )

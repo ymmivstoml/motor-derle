@@ -88,6 +88,23 @@ class MainViewModel(
     @Volatile private var lastPositionAdvanceAtMs = 0L
     @Volatile private var playerPaused = false
     private val selectedDetails = MutableStateFlow<MetaDetails?>(null)
+    /** Detay / kisi sayfasi icin ek bilgiler (oyuncu fotograflari, puanlar, filmografi). */
+    private val enrichment = EnrichmentRepository(appContext.applicationContext)
+    private val selectedPerson = MutableStateFlow<PersonUiState?>(null)
+    val selectedPersonState: StateFlow<PersonUiState?> = selectedPerson
+    /** Kitaplik "Izlenenler": tur ("movie" / "series") -> bitmis yapimlar. */
+    private val watchedLibrary = MutableStateFlow<Map<String, List<CatalogItem>>>(emptyMap())
+    val watchedLibraryState: StateFlow<Map<String, List<CatalogItem>>> = watchedLibrary
+    private val isWatchedLibraryLoading = MutableStateFlow(false)
+    /** "Izlediklerinin kadrosu": en cok gecen oyuncu / yonetmenler ve kac yapimda gectikleri. */
+    private val frequentPeople = MutableStateFlow<List<Pair<Person, Int>>>(emptyList())
+    val frequentPeopleState: StateFlow<List<Pair<Person, Int>>> = frequentPeople
+    private var enrichJob: Job? = null
+    private var enrichingId: String? = null
+    private var personJob: Job? = null
+    private var watchedLibraryJob: Job? = null
+    /** Izlenenler yuklenirken core kitaplik alani gecici olarak baska secimde; ekrana yansitma. */
+    @Volatile private var suppressLibraryUpdates = false
     private val continueWatching = MutableStateFlow(CatalogShelf(title = "Continue Watching"))
     private val boardShelves = MutableStateFlow<List<CatalogShelf>>(emptyList())
     private val requestedRequests = mutableSetOf<String>()
@@ -223,6 +240,10 @@ class MainViewModel(
             _updateState,
             isAutoUpdateEnabled,
             playerUiStyle,
+            selectedPerson,
+            watchedLibrary,
+            isWatchedLibraryLoading,
+            frequentPeople,
         )
     ) { values ->
         MainUiState(
@@ -281,6 +302,10 @@ class MainViewModel(
             glassHapticsEnabled = values[42] as Boolean,
             hapticsIntensity = values[43] as String,
             liquidGlassTuning = values[44] as LiquidGlassTuning,
+            selectedPerson = values[52] as PersonUiState?,
+            watchedLibrary = values[53] as Map<String, List<CatalogItem>>,
+            isWatchedLibraryLoading = values[54] as Boolean,
+            frequentPeople = values[55] as List<Pair<Person, Int>>,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -995,11 +1020,13 @@ class MainViewModel(
     private fun observeLibrary() {
         viewModelScope.launch {
             catalogRepository.getLibraryFlow().collect { libraryWithFiltersVal ->
+                if (suppressLibraryUpdates) return@collect
                 libraryWithFilters.value = libraryWithFiltersVal
             }
         }
         viewModelScope.launch {
             catalogRepository.getLibraryShelfFlow().collect { shelf ->
+                if (suppressLibraryUpdates) return@collect
                 library.value = shelf
             }
         }
@@ -2573,6 +2600,8 @@ class MainViewModel(
 
     fun openDetails(item: CatalogItem) {
         detailsJob?.cancel()
+        enrichJob?.cancel()
+        enrichingId = null
         selectedDetails.value = MetaDetails(item = item, isLoading = true)
         detailsJob = viewModelScope.launch {
             // Bilgi hic gelmezse (istek takilirsa) sonsuza kadar donmesin.
@@ -2612,6 +2641,7 @@ class MainViewModel(
                         }
                         is com.stremio.core.models.LoadableMetaItem.Content.Ready -> {
                             val meta = content.value
+                            val imdbRating = meta.links.imdbRating() ?: item.imdbRating
                             val detailsItem = CatalogItem(
                                 id = meta.id,
                                 type = meta.type,
@@ -2619,7 +2649,7 @@ class MainViewModel(
                                 poster = meta.poster ?: item.poster,
                                 background = meta.background ?: item.background,
                                 releaseInfo = meta.releaseInfo ?: item.releaseInfo,
-                                imdbRating = item.imdbRating,
+                                imdbRating = imdbRating,
                                 inCinema = item.inCinema,
                                 watched = meta.watched
                             )
@@ -2632,18 +2662,42 @@ class MainViewModel(
                             val director = meta.links.filter {
                                 it.category.equals("director", ignoreCase = true) || it.category.equals("directors", ignoreCase = true)
                             }.map { it.name }.take(4)
+                            val writers = meta.links.filter {
+                                it.category.equals("writer", ignoreCase = true) || it.category.equals("writers", ignoreCase = true)
+                            }.map { it.name }.distinct().take(4)
                             val trailer = meta.trailerStreams.firstOrNull()?.let { catalogRepository.directUrl(it) }
+                            // Ayni yapim icin tekrar gelen durumda (or. izlendi isaretlenince)
+                            // arka planda gelmis kadro / puanlar kaybolmasin.
+                            val previous = selectedDetails.value?.takeIf { it.item.id == meta.id }
 
                             selectedDetails.value = MetaDetails(
                                 item = detailsItem,
                                 description = meta.description,
                                 genres = genres,
                                 cast = cast,
-                                director = director,
+                                director = director.ifEmpty { previous?.director.orEmpty() },
                                 runtime = meta.runtime,
                                 year = meta.releaseInfo ?: detailsItem.releaseInfo,
                                 trailer = trailer,
                                 isLoading = false,
+                                logo = meta.logo,
+                                imdbRating = imdbRating,
+                                writers = writers.ifEmpty { previous?.writers.orEmpty() },
+                                castPeople = previous?.castPeople.orEmpty(),
+                                ratings = previous?.ratings.orEmpty(),
+                                progress = meta.progress?.toFloat(),
+                                ratingStatus = core.ratingStatusOf(details),
+                                isEnriching = previous?.isEnriching ?: false,
+                            )
+                            startEnrichment(
+                                type = meta.type,
+                                id = meta.id,
+                                castNames = meta.links.filter {
+                                    it.category.equals("cast", ignoreCase = true) || it.category.equals("actor", ignoreCase = true)
+                                }.map { it.name }.distinct().take(20),
+                                directors = director,
+                                writers = writers,
+                                imdbRating = imdbRating,
                             )
                         }
                         else -> {
@@ -2657,8 +2711,318 @@ class MainViewModel(
     fun closeDetails() {
         detailsJob?.cancel()
         detailsJob = null
+        enrichJob?.cancel()
+        enrichJob = null
+        enrichingId = null
         selectedDetails.value = null
     }
+
+    private fun updateDetailsIfSame(id: String, transform: (MetaDetails) -> MetaDetails) {
+        val current = selectedDetails.value ?: return
+        if (current.item.id != id) return
+        selectedDetails.value = transform(current)
+    }
+
+    /**
+     * Detay acildiktan sonra arka planda: fotografli oyuncu listesi (TMDB eklentisi) ve dis
+     * puanlar (MDBList, anahtar varsa) paralel yuklenir. Gelmezse isimler / sadece IMDb kalir.
+     */
+    private fun startEnrichment(
+        type: String,
+        id: String,
+        castNames: List<String>,
+        directors: List<String>,
+        writers: List<String>,
+        imdbRating: String?,
+    ) {
+        val currentDetails = selectedDetails.value
+        // Ayni yapim icin tekrar gelen durumda bastan yukleme; ama sonuc kaybolduysa
+        // (arada "yukleniyor" durumu geldiyse) onbellekten aninda tekrar doldur.
+        if (enrichingId == id && (enrichJob?.isActive == true || currentDetails?.castPeople?.isNotEmpty() == true)) return
+        enrichingId = id
+        enrichJob?.cancel()
+
+        val fallbackPeople = castNames.map { Person(name = it, role = EnrichmentRepository.ROLE_CAST) } +
+            directors.map { Person(name = it, role = EnrichmentRepository.ROLE_DIRECTOR) } +
+            writers.map { Person(name = it, role = EnrichmentRepository.ROLE_WRITER) }
+        val imdbOnly = imdbRating?.let {
+            listOf(
+                ExternalRating(
+                    source = "imdb",
+                    label = "IMDb",
+                    value = it,
+                    score = null,
+                    url = if (id.startsWith("tt")) "https://www.imdb.com/title/$id/" else null,
+                ),
+            )
+        }.orEmpty()
+        updateDetailsIfSame(id) {
+            it.copy(
+                castPeople = it.castPeople.ifEmpty { fallbackPeople },
+                ratings = it.ratings.ifEmpty { imdbOnly },
+                isEnriching = true,
+            )
+        }
+
+        enrichJob = viewModelScope.launch {
+            val castJob = launch {
+                val people = runCatching { enrichment.cast(type, id) }.getOrDefault(emptyList())
+                if (people.isEmpty()) {
+                    runCatching { enrichment.rememberCast(id, fallbackPeople) }
+                    return@launch
+                }
+                // Eklenti yonetmen / senarist vermediyse Cinemeta'dakileri ekle.
+                val known = people.map { it.role + "|" + it.name.lowercase(Locale.ROOT) }.toHashSet()
+                val merged = people + fallbackPeople.filter {
+                    it.role != EnrichmentRepository.ROLE_CAST && (it.role + "|" + it.name.lowercase(Locale.ROOT)) !in known
+                }
+                updateDetailsIfSame(id) { d ->
+                    d.copy(
+                        castPeople = merged,
+                        director = d.director.ifEmpty {
+                            merged.filter { it.role == EnrichmentRepository.ROLE_DIRECTOR }.map { it.name }.take(4)
+                        },
+                        writers = d.writers.ifEmpty {
+                            merged.filter { it.role == EnrichmentRepository.ROLE_WRITER }.map { it.name }.take(4)
+                        },
+                    )
+                }
+            }
+            val ratingsJob = launch {
+                val external = runCatching { enrichment.ratings(type, id) }.getOrDefault(emptyList())
+                if (external.isEmpty()) return@launch
+                val withImdb = if (external.any { it.source == "imdb" }) external else imdbOnly + external
+                updateDetailsIfSame(id) { it.copy(ratings = withImdb) }
+            }
+            castJob.join()
+            ratingsJob.join()
+            updateDetailsIfSame(id) { it.copy(isEnriching = false) }
+        }
+    }
+
+    // region Kisi sayfasi --------------------------------------------------------------------
+
+    fun openPerson(person: Person) {
+        openPerson(name = person.name, role = person.role, photo = person.photo, tmdbId = person.tmdbId)
+    }
+
+    /** Oyuncu / yonetmen sayfasini acar ve filmlerini / dizilerini yukler. */
+    fun openPerson(name: String, role: String = EnrichmentRepository.ROLE_CAST, photo: String? = null, tmdbId: Int? = null) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        personJob?.cancel()
+        selectedPerson.value = PersonUiState(name = cleanName, role = role, photo = photo, isLoading = true)
+        personJob = viewModelScope.launch {
+            val works = runCatching { enrichment.personWorks(cleanName, tmdbId) }.getOrNull()
+            val current = selectedPerson.value
+            if (current == null || current.name != cleanName) return@launch
+            if (works == null || (works.movies.isEmpty() && works.series.isEmpty())) {
+                selectedPerson.value = current.copy(
+                    isLoading = false,
+                    works = works,
+                    photo = current.photo ?: works?.photo,
+                    error = "Bu kişinin yapımları bulunamadı.",
+                )
+                return@launch
+            }
+            val watchedIds = watchedIdSet()
+            fun mark(list: List<CatalogItem>) = list.map { if (it.id in watchedIds) it.copy(watched = true) else it }
+            selectedPerson.value = current.copy(
+                isLoading = false,
+                photo = current.photo ?: works.photo,
+                works = works.copy(movies = mark(works.movies), series = mark(works.series)),
+                error = null,
+            )
+        }
+    }
+
+    fun closePerson() {
+        personJob?.cancel()
+        personJob = null
+        selectedPerson.value = null
+    }
+
+    private fun watchedIdSet(): Set<String> =
+        (watchedLibrary.value.values.flatten().map { it.id } +
+            library.value.items.filter { it.watched }.map { it.id }).toHashSet()
+
+    /** "Izlediklerinin kadrosu" listesini (kitaplik + izlenenler icin) yeniden hesaplar. */
+    fun loadFrequentPeople(limit: Int = 20) {
+        viewModelScope.launch {
+            val ids = (watchedLibrary.value.values.flatten().map { it.id } + library.value.items.map { it.id }).distinct()
+            frequentPeople.value = runCatching { enrichment.frequentPeople(ids, limit) }.getOrDefault(emptyList())
+        }
+    }
+
+    fun hasTmdbKey(): Boolean = enrichment.hasTmdbKey()
+    fun hasMdblistKey(): Boolean = enrichment.hasMdblistKey()
+
+    // endregion
+
+    // region Izlendi / puan ------------------------------------------------------------------
+
+    /** Detayi acik yapim core'da yuklu mu (kaynak listesi baska bir yapimi yuklemis olabilir). */
+    private fun coreHasDetailsLoaded(): Boolean {
+        val id = selectedDetails.value?.item?.id ?: return false
+        return runCatching { core.getMetaDetails().selected?.metaPath?.id == id }.getOrDefault(false)
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** Detaydaki yapimi tamamen izlendi / izlenmedi yapar. */
+    fun markMetaWatched(watched: Boolean) {
+        val ok = coreHasDetailsLoaded() && core.markMetaWatched(watched)
+        if (ok) {
+            selectedDetails.value?.let { d -> selectedDetails.value = d.copy(item = d.item.copy(watched = watched)) }
+        }
+        toast(
+            when {
+                !ok -> "İşaretlenemedi, sayfayı kapatıp tekrar aç"
+                watched -> "Tamamlandı olarak işaretlendi"
+                else -> "İzlenmedi olarak işaretlendi"
+            },
+        )
+    }
+
+    /** Detaydaki dizinin bir sezonunu izlendi / izlenmedi yapar. */
+    fun markSeasonWatched(season: Int, watched: Boolean) {
+        val ok = coreHasDetailsLoaded() && core.markSeasonWatched(season, watched)
+        if (ok) {
+            streams.value = streams.value.copy(
+                episodes = streams.value.episodes.map {
+                    if (it.season == season) it.copy(watched = watched) else it
+                },
+            )
+        }
+        toast(
+            when {
+                !ok -> "İşaretlenemedi, sayfayı kapatıp tekrar aç"
+                watched -> "$season. sezon izlendi olarak işaretlendi"
+                else -> "$season. sezon izlenmedi olarak işaretlendi"
+            },
+        )
+    }
+
+    /** Detaydaki yapima puan verir (LIKED = Begendim, LOVED = Bayildim; null = kaldir). */
+    fun rate(status: RatingStatus?) {
+        if (!core.isAuthenticated()) {
+            toast("Puan vermek için hesabına giriş yapmalısın")
+            return
+        }
+        val ok = coreHasDetailsLoaded() && core.rate(status)
+        if (ok) {
+            selectedDetails.value?.let { d -> selectedDetails.value = d.copy(ratingStatus = status) }
+        }
+        toast(
+            when {
+                !ok -> "Puan kaydedilemedi, sayfayı kapatıp tekrar aç"
+                status == RatingStatus.LOVED -> "Bayıldım olarak kaydedildi"
+                status == RatingStatus.LIKED -> "Beğendim olarak kaydedildi"
+                status == RatingStatus.WATCHED -> "İzledim olarak kaydedildi"
+                else -> "Puan kaldırıldı"
+            },
+        )
+    }
+
+    // endregion
+
+    // region Kitaplik "Izlenenler" -----------------------------------------------------------
+
+    /**
+     * Bitmis filmleri ve dizileri yukler ([watchedLibraryState] / uiState.watchedLibrary).
+     * Core'daki kitaplik alani tek oldugu icin gecici olarak "tur + izlenme" secimine gecilir,
+     * sayfa sayfa okunur ve sonunda onceki secim geri yuklenir. Bu sirada normal kitaplik
+     * ekrani eski haliyle kalir.
+     */
+    fun loadWatchedLibrary() {
+        if (watchedLibraryJob?.isActive == true) return
+        watchedLibraryJob = viewModelScope.launch {
+            isWatchedLibraryLoading.value = true
+            val previous = runCatching { core.getLibrary().selected?.request }.getOrNull()
+            suppressLibraryUpdates = true
+            val result = LinkedHashMap<String, List<CatalogItem>>()
+            try {
+                for (type in listOf("movie", "series")) {
+                    result[type] = runCatching { collectWatched(type) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .onFailure { Timber.w(it, "Izlenenler yuklenemedi: %s", type) }
+                        .getOrDefault(emptyList())
+                }
+                watchedLibrary.value = result
+            } finally {
+                suppressLibraryUpdates = false
+                val restore = previous ?: com.stremio.core.models.LibraryWithFilters.LibraryRequest(
+                    type = null,
+                    sort = com.stremio.core.models.LibraryWithFilters.Sort.LAST_WATCHED,
+                    page = 1L,
+                )
+                runCatching { catalogRepository.loadLibrary(restore) }
+                isWatchedLibraryLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun collectWatched(type: String): List<CatalogItem> {
+        val watchedSort = com.stremio.core.models.LibraryWithFilters.Sort.WATCHED
+        catalogRepository.loadLibrary(
+            com.stremio.core.models.LibraryWithFilters.LibraryRequest(type = type, sort = watchedSort, page = 1L),
+        )
+        var page = 1L
+        var lib = awaitLibrary { l ->
+            val r = l.selected?.request
+            r != null && r.type == type && r.sort == watchedSort && r.page == 1L
+        } ?: return emptyList()
+        var previousSize = 0
+        while (page < WATCHED_LIBRARY_MAX_PAGES) {
+            val lastPage = lib.catalog.drop(previousSize)
+            // Filmlerde siralama "izlendi mi"ye gore: son sayfada izlenmis yoksa gerisi de yok.
+            // Dizilerde "bitti mi" bilgisi siralamaya tam uymuyor, sonraki sayfa varsa devam.
+            val keepGoing = lib.selectable.nextPage != null &&
+                lastPage.isNotEmpty() &&
+                (type != "movie" || lastPage.any { it.watched })
+            if (!keepGoing) break
+            previousSize = lib.catalog.size
+            core.loadLibraryNextPage()
+            val wanted = page + 1
+            lib = awaitLibrary { l ->
+                val r = l.selected?.request
+                r != null && r.type == type && r.sort == watchedSort && r.page == wanted
+            } ?: break
+            page = wanted
+        }
+        return lib.catalog
+            .filter { it.watched && it.type == type }
+            .map { item ->
+                CatalogItem(
+                    id = item.id,
+                    type = item.type,
+                    name = item.name,
+                    poster = item.poster,
+                    background = null,
+                    releaseInfo = null,
+                    imdbRating = null,
+                    watched = true,
+                    remainingEpisodes = item.remainingEpisodes,
+                )
+            }
+    }
+
+    private suspend fun awaitLibrary(
+        predicate: (com.stremio.core.models.LibraryWithFilters) -> Boolean,
+    ): com.stremio.core.models.LibraryWithFilters? = withContext(Dispatchers.Default) {
+        withTimeoutOrNull(3_000L) {
+            var lib = core.getLibrary()
+            while (!predicate(lib)) {
+                delay(60)
+                lib = core.getLibrary()
+            }
+            lib
+        }
+    }
+
+    // endregion
 
     /** Postere uzun basma: kitapliga ekle/cikar ve ne oldugunu yaz. */
     fun toggleLibraryFromPoster(item: CatalogItem) {
@@ -2697,7 +3061,14 @@ class MainViewModel(
     private fun observeAddons() {
         viewModelScope.launch {
             addonRepository.getAddonsFlow().collect { raw ->
-                addons.value = addonRepository.extractAddonsUiState(raw)
+                val state = addonRepository.extractAddonsUiState(raw)
+                addons.value = state
+                // Kurulu eklentilerin tam listesi geldiyse TMDB eklentisinin adresini hatirla.
+                val allInstalled = !state.isBrowsingRemote && !state.isLoading && state.error == null &&
+                    raw.selected?.request?.path?.type.isNullOrEmpty()
+                if (allInstalled) {
+                    runCatching { enrichment.updateInstalledAddons(state.items.map { it.descriptor }) }
+                }
             }
         }
     }
@@ -2950,6 +3321,7 @@ class MainViewModel(
         const val EPISODES_TIMEOUT_MS = 20_000L
         /** Detay ekrani en fazla bu kadar bekler. */
         const val DETAILS_TIMEOUT_MS = 15_000L
+        const val WATCHED_LIBRARY_MAX_PAGES = 10L
         /** Oynatmadan once torrent motoru en fazla bu kadar beklenir. */
         const val SERVER_START_TIMEOUT_MS = 20_000L
         /** Bu kadari izlenmis bolum "bitti" sayilir; devam et sonrakine gecer. */

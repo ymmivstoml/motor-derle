@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kadraj in-app mark: launcher glyph cropped tight. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <group
+        android:translateX="-30"
+        android:translateY="-30">
+        <path
+            android:pathData="M34,44 V38 Q34,34 38,34 H44 M64,34 H70 Q74,34 74,38 V44 M74,64 V70 Q74,74 70,74 H64 M44,74 H38 Q34,74 34,70 V64"
+            android:fillColor="#00000000"
+            android:strokeColor="#FFF4F1FF"
+            android:strokeWidth="5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+        <path
+            android:pathData="M49,45 L63,54 L49,63 Z"
+            android:strokeWidth="3"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="49"
+                    android:startY="45"
+                    android:endX="63"
+                    android:endY="63">
+                    <item android:color="#FFFF5A5F" android:offset="0"/>
+                    <item android:color="#FFFFB547" android:offset="1"/>
+                </gradient>
+            </aapt:attr>
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="49"
+                    android:startY="45"
+                    android:endX="63"
+                    android:endY="63">
+                    <item android:color="#FFFF5A5F" android:offset="0"/>
+                    <item android:color="#FFFFB547" android:offset="1"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

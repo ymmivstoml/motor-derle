@@ -137,6 +137,17 @@ fun InfoSettingsScreen(
                 )
             }
         }
+
+        SectionLabel("VERİ KAYNAKLARI")
+
+        Text(
+            text = "Oyuncu fotoğrafları ve filmografiler TMDB'den, ek puanlar MDBList'ten gelir.\n" +
+                "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+            color = MutedText,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(start = 4.dp, bottom = 16.dp),
+        )
     }
 }
 

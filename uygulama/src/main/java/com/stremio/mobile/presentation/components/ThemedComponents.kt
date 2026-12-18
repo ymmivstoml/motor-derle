@@ -76,7 +76,7 @@ data class GlassLegibility(
         fun mediaOverlay(): GlassLegibility = GlassLegibility(
             foreground = Color.White,
             mutedForeground = Color.White.copy(alpha = 0.78f),
-            surfaceTint = Color(0xFF0D0F17),
+            surfaceTint = Color(0xFF0B0A16),
             surfaceAlphaBoost = 1.28f,
             borderAlphaBoost = 1.35f,
             shadowAlphaBoost = 1.55f,
@@ -86,7 +86,7 @@ data class GlassLegibility(
         fun navigationBar(): GlassLegibility = GlassLegibility(
             foreground = Color.White,
             mutedForeground = Color.White.copy(alpha = 0.82f),
-            surfaceTint = Color(0xFF0B0D14),
+            surfaceTint = Color(0xFF07070D),
             surfaceAlphaBoost = 1.22f,
             borderAlphaBoost = 1.45f,
             shadowAlphaBoost = 1.50f,

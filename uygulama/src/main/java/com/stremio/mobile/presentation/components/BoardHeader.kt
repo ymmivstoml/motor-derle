@@ -38,10 +38,11 @@ fun BoardHeader(
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = "STREMIO",
+            text = "KADRAJ",
             color = Color.White,
             fontSize = 20.sp,
-            fontWeight = FontWeight.Normal,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 2.sp,
         )
         Spacer(modifier = Modifier.weight(1f))
         Box(
